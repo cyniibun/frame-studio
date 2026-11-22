@@ -84,6 +84,44 @@ class ModeTests(unittest.TestCase):
                 self.assertEqual([r['profile'] for r in records],profiles)
 
 
+class QueuePruneTests(unittest.TestCase):
+    def run_queue(self, keep):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            source=root/'film.mp4'
+            source.touch()
+            (root/'output').mkdir()
+            def analyze(args):
+                folder=args.output/'film_scenic'
+                folder.mkdir(parents=True,exist_ok=True)
+                (folder/'scenes.json').write_text(json.dumps({'source':{'path':str(source)},'scenes':[]}))
+                return folder
+            with patch.object(clipper,'ROOT',root), patch.object(queue,'location',return_value=root/'output'/'queue'), \
+                 patch.object(queue.subprocess,'run',return_value=SimpleNamespace(returncode=1)), patch.object(queue.library,'update'), \
+                 patch.object(clipper,'analyze',side_effect=analyze), patch.object(clipper,'export'), \
+                 patch.object(queue.frame_config,'KEEP_ANALYSIS',keep), patch.object(queue.clip_storage,'prune_after_export',return_value={'files':0,'bytes':0}) as prune:
+                queue.process(root,[source],'scenic')
+                return prune
+
+    def test_queue_prunes_each_exported_source(self):
+        prune=self.run_queue(False)
+        self.assertEqual(prune.call_count,1)
+        item=prune.call_args.args[1]
+        self.assertEqual(item['status'],'complete')
+        self.assertTrue(item['clips'].endswith('clips/film_scenic'))
+
+    def test_cleanup_errors_never_fail_a_clipped_video(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan=Path(tmp)/'scenes.json'
+            plan.write_text('{"scenes": []}')
+            with patch.object(queue.clip_storage,'prune_after_export',side_effect=RuntimeError('boom')), patch.object(clipper,'log') as log:
+                queue.prune(Path(tmp),plan,Path(tmp)/'clips')
+        self.assertIn('Kept analysis files: boom',log.call_args.args[0])
+
+    def test_keep_analysis_setting_skips_pruning(self):
+        self.assertEqual(self.run_queue(True).call_count,0)
+
+
 class StorageTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -127,6 +165,25 @@ class StorageTests(unittest.TestCase):
         with self.assertRaises(OSError):
             storage.clear(self.root, self.item, True, report['token'])
         self.assertTrue((self.folder / 'preview.mp4').exists())
+
+    def test_prune_after_export_removes_only_grouping_leftovers(self):
+        for name in ('transcript.json', 'board_000.response.json', 'speech.wav'):
+            (self.folder / name).write_bytes(b'generated')
+        removed = storage.prune_after_export(self.root, self.item)
+        self.assertEqual(removed['files'], 5)
+        for name in ('preview.mp4', 'group_v4_000.json', 'transcript.json', 'board_000.response.json', 'speech.wav'):
+            self.assertFalse((self.folder / name).exists(), name)
+        # What the library, banks and reruns still read.
+        for name in ('board_000.jpg', 'scenes.json', 'source.json', 'shots.json'):
+            self.assertTrue((self.folder / name).exists(), name)
+        self.assertTrue(self.clip.exists())
+
+    def test_prune_after_export_keeps_everything_when_exports_do_not_verify(self):
+        self.clip.unlink()
+        with self.assertRaises(OSError):
+            storage.prune_after_export(self.root, self.item)
+        self.assertTrue((self.folder / 'preview.mp4').exists())
+        self.assertTrue((self.folder / 'group_v4_000.json').exists())
 
     def test_full_cleanup_removes_images_but_never_follows_symlinks(self):
         outside = self.root / 'precious.jpg'

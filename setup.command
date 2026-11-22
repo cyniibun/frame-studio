@@ -45,7 +45,13 @@ if ! curl -s --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null; then
   for _ in {1..30}; do curl -s --max-time 1 http://127.0.0.1:11434/api/tags >/dev/null && break; sleep 1; done
 fi
 ollama list 2>/dev/null | grep -q '^qwen3.5:latest' || ollama pull qwen3.5:latest
-echo "OK"
+# Shot grouping sends every shot as an image, so the model must be able to see.
+if ! curl -s http://127.0.0.1:11434/api/show -d '{"model":"qwen3.5:latest"}' | grep -q '"vision"'; then
+  echo "qwen3.5:latest is installed but Ollama does not report image (vision) support."
+  echo "Update Ollama (brew upgrade --cask ollama), then: ollama rm qwen3.5:latest && ollama pull qwen3.5:latest"
+  exit 1
+fi
+echo "OK (vision model ready)"
 
 say "6/6 · Library folder"
 if [[ ! -f frame.json ]]; then

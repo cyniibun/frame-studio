@@ -76,3 +76,19 @@ def clear(root, item, images, token):
         for path in candidates(root, item, images):
             path.unlink()
         return report
+
+
+def prune_after_export(root, item):
+    """Run right after a source's clips export: verify every clip, then delete the grouping leftovers
+    (analysis preview, speech audio, transcript, model responses, grouping caches).
+
+    Shot boards, shots.json, scenes.json and source.json stay: the clip library, clip banks and a
+    rerun of the same source read them. The caller already holds the clipping slot, so this takes no
+    lock of its own. Raises (and deletes nothing) if any export fails verification."""
+    verify(item)
+    paths = candidates(root, item)
+    size = 0
+    for path in paths:
+        size += path.stat().st_size
+        path.unlink()
+    return {'files': len(paths), 'bytes': size}

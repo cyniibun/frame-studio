@@ -44,7 +44,7 @@ Per-machine settings: `frame.json` (see `frame_config.py`).
 | Path | What |
 |---|---|
 | `batches/<id>/batch.json` | each clipping batch and its records; drives the Clip library |
-| `queues/…`, `sports/` | clipping queue state, per-source analysis (`scenes.json`, `shots.json`, boards) |
+| `queues/…`, `sports/` | clipping queue state, per-source analysis (`scenes.json`, `shots.json`, boards; grouping leftovers are pruned after export) |
 | `clip-tags/` | `tags.sqlite3`, tag job, clip transcripts |
 | `collections.json` | clip collections |
 | `bank-aesthetics.json` | folders filed under an aesthetic without moving them |
@@ -122,6 +122,11 @@ POST: `api/scan`, `api/start`, `api/stop`, `api/resume`, `api/choose-folder`, `a
 4. Ask the local Ollama model to group shots into scenes, in batches, with the clipping style's
    prompt; results are cached per batch so runs resume.
 5. Export scenes with FFmpeg (VideoToolbox H.264 by default) into the source's `clips/` folder.
+6. Clean up (`clipping_queue.prune` → `clip_storage.prune_after_export`): verify every clip (present,
+   playable, right duration), then delete `preview.mp4`, `speech.wav`, `transcript.json`,
+   `group_v*.json` and `board_*.response.json`. Kept: `board_*.jpg`, `shots.json`, `scenes.json`,
+   `source.json` (library thumbnails/shot lists, banks, and the early return when a source is re-run).
+   Skipped when `keep_analysis` is set; any cleanup error is logged and never fails the clip.
 
 ## Draft pipeline (`assembly.py` → `assembly_worker.py`)
 

@@ -6,6 +6,7 @@ import hashlib
 import json
 import subprocess
 import traceback
+import clip_storage
 import clipper
 import library
 import clipping_modes as modes
@@ -103,6 +104,8 @@ def process(root, selected, profile='sports', device='cpu', overrides=None):
                         encoder='h264_videotoolbox', mute=False, limit=0))
                     record.update(status='complete', export_status='complete')
                     record.pop('error', None)
+                    if not frame_config.KEEP_ANALYSIS:
+                        prune(folder, plan_path, destination)
                 except Exception as error:
                     traceback.print_exc()
                     record.update(status='failed', export_status='failed', error=str(error))
@@ -111,6 +114,18 @@ def process(root, selected, profile='sports', device='cpu', overrides=None):
         clipper.log(f'Queue finished. {len(selected) - len(failures)}/{len(selected)} selected videos complete.')
         if failures:
             raise RuntimeError('Retry failed videos by selecting them again: ' + ', '.join(failures))
+
+
+def prune(folder, plan_path, destination):
+    """Keep the project folder light: once clips are exported and verified, drop grouping leftovers.
+    A failed check keeps everything, and never fails the clip itself."""
+    try:
+        item = {'id': str(folder), 'status': 'complete', 'clips': str(destination), 'folder': folder,
+                'plan': json.loads(plan_path.read_text())}
+        removed = clip_storage.prune_after_export(clipper.ROOT, item)
+        clipper.log(f'Cleaned up {removed["files"]} analysis files ({removed["bytes"] / 1e6:.1f} MB); clips and shot lists kept.')
+    except Exception as error:  # cleanup is best effort; the clips are already done
+        clipper.log(f'Kept analysis files: {error}')
 
 
 def scan_candidates(root, candidates):

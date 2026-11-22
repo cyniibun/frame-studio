@@ -67,6 +67,7 @@ Restart Frame after changing it.
 | `library` | `FRAME_LIBRARY` | your media library folder (can be on an external drive) |
 | `tiktok_account` | `FRAME_TIKTOK_ACCOUNT` | handle for the optional TikTok Studio scheduler; empty = off |
 | `research_folder` | `FRAME_RESEARCH` | optional folder with a `state.json` of hook research |
+| `keep_analysis` | `FRAME_KEEP_ANALYSIS` | `true` keeps grouping leftovers after clipping (default: deleted) |
 
 ```json
 { "library": "~/Movies/Frame Library", "tiktok_account": "" }
@@ -102,6 +103,9 @@ is handy for debugging in a browser.
 
 - `output/` (in the project folder): analysis, caches, drafts, the audio library and app state. It
   holds your work, so keep it. It is ignored by git.
+  To stay light, once a video's clips are exported and verified Frame deletes its grouping leftovers
+  (low-res analysis preview, transcript, AI responses). It keeps the shot lists and scene data the
+  library uses. Nothing is deleted if any clip fails the check.
 - `<library>/!aesthetic/…/clips/`: exported clips, beside their sources.
 - `<library>/Frame Exports/`: finished edits.
 

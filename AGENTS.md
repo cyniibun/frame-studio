@@ -33,8 +33,9 @@ Use `FRAME_LIBRARY=/tmp/some-folder` to test against a throwaway library.
 ## Rules that matter here
 
 1. **Never modify or delete source media.** Originals are read-only; clips are written beside them in
-   `clips/`, exports in `<library>/Frame Exports`. Deletions go through macOS Trash
-   (`move_to_trash`), never `rm`.
+   `clips/`, exports in `<library>/Frame Exports`. Anything the user deletes (clips, songs, drafts,
+   exports) goes through macOS Trash (`move_to_trash`). Only Frame's own regenerable analysis files
+   under `output/` are deleted directly, and only through `clip_storage`'s allow-list.
 2. **`output/` is user data, not a cache.** It holds analyses, the audio library, drafts, recipes,
    the schedule and app state. Never bulk-delete it or `output/assembly`.
 3. **New UI files must be allow-listed.** `Handler.do_GET` in `clipping_app.py` serves only named files
@@ -47,16 +48,20 @@ Use `FRAME_LIBRARY=/tmp/some-folder` to test against a throwaway library.
 5. **Share the processing slot.** Heavy audio/video work must go through
    `processing_slot.processing_slot(...)` (priorities: export > audio > clipping) so jobs don't fight
    for the CPU/GPU.
-6. **Per-machine settings live in `frame_config.py`** (`frame.json` / `FRAME_*` env vars). Do not
+6. **Keep the project folder light.** After a source's clips export and verify, the queue deletes its
+   grouping leftovers (see "Clipping pipeline" in `docs/ARCHITECTURE.md`). If you add a new generated
+   file that is only needed during clipping, add it to `clip_storage.candidates`; if the app reads it
+   later, do not.
+7. **Per-machine settings live in `frame_config.py`** (`frame.json` / `FRAME_*` env vars). Do not
    hard-code paths, drives or account names. `frame.json` is gitignored.
-7. **The TikTok Studio scheduler is optional and off without `tiktok_account`.** Never add code that
+8. **The TikTok Studio scheduler is optional and off without `tiktok_account`.** Never add code that
    posts without the existing dry-run + live-scheduling gates, and never test by publishing a real post.
-8. **Preview must match export.** Text size in the editor preview is derived from libass metrics
+9. **Preview must match export.** Text size in the editor preview is derived from libass metrics
    (`assemblyFontHeight` in `ui/assembly.js`). Adding a font means adding its height there; a test
    enforces it.
-9. **Keep the UI polished and consistent:** reuse `ui/frame-controls.js` and existing CSS tokens
+10. **Keep the UI polished and consistent:** reuse `ui/frame-controls.js` and existing CSS tokens
    (`--accent`, `--panel`, …); preserve scroll, selection and undo when re-rendering.
-10. **Escape everything rendered into HTML** with `esc()`; POST endpoints check `Origin`.
+11. **Escape everything rendered into HTML** with `esc()`; POST endpoints check `Origin`.
 
 ## Where to start for common tasks
 

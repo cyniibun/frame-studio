@@ -4,6 +4,7 @@ Frame reads `frame.json` beside this file (it is not tracked by git). Environmen
 
     FRAME_LIBRARY          folder that holds your aesthetics (`!name` folders), photo banks and Frame Exports
     FRAME_TIKTOK_ACCOUNT   TikTok handle (without @) for the optional Studio scheduler; empty turns it off
+    FRAME_KEEP_ANALYSIS    1/true keeps grouping leftovers after clipping (default: delete them)
 
 Example frame.json:  {"library": "~/Movies/Frame Library", "tiktok_account": ""}
 """
@@ -36,6 +37,9 @@ def _value(env, key, default):
 LIBRARY_ROOT = Path(str(_value('FRAME_LIBRARY', 'library', DEFAULT_LIBRARY))).expanduser()
 EXPORT_FOLDER = LIBRARY_ROOT / 'Frame Exports'
 TIKTOK_ACCOUNT = str(_value('FRAME_TIKTOK_ACCOUNT', 'tiktok_account', '')).strip().lstrip('@')
+# After a source's clips export and verify, Frame deletes its grouping leftovers (analysis preview,
+# transcript, model responses). Set "keep_analysis": true to keep them, e.g. to debug grouping.
+KEEP_ANALYSIS = str(_value('FRAME_KEEP_ANALYSIS', 'keep_analysis', False)).strip().lower() in ('1', 'true', 'yes')
 # Optional research state written by an external TikTok monitor (hooks + caption ideas). Missing is fine.
 RESEARCH_FOLDER = Path(str(_value('FRAME_RESEARCH', 'research_folder', ROOT / 'work' / 'tiktok-monitor'))).expanduser()
 

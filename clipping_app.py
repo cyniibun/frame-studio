@@ -44,21 +44,43 @@ ROOT = engine.clipper.ROOT
 APP_STATE = ROOT / 'output' / 'app-state.json'
 
 
-def setup_checks():
-    """What this Mac still needs, shown in the first-launch tour. Required: FFmpeg; Ollama with the model for clipping."""
+GROUPING_MODEL = 'qwen3.5:latest'
+
+
+def ollama_show(model):
+    """The model's details from the local Ollama server, or None if it is not installed.
+    Raises OSError when Ollama is not running."""
+    import urllib.error
     import urllib.request
-    model = 'qwen3.5:latest'
+    request = urllib.request.Request('http://127.0.0.1:11434/api/show', json.dumps({'model': model}).encode(),
+                                     {'Content-Type': 'application/json'})
     try:
-        with urllib.request.urlopen('http://127.0.0.1:11434/api/tags', timeout=1.5) as response:
-            names = {entry.get('name') for entry in json.loads(response.read()).get('models', [])}
-        ollama, has_model = True, model in names
+        with urllib.request.urlopen(request, timeout=3) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        raise
+
+
+def setup_checks():
+    """What this Mac still needs, shown in the first-launch tour. Shot grouping sends each shot as an
+    image, so the model must report the vision capability, not just be installed."""
+    model = GROUPING_MODEL
+    try:
+        details = ollama_show(model)
+        ollama = True
     except (OSError, ValueError):
-        ollama = has_model = False
+        details, ollama = None, False
+    installed = details is not None
+    vision = installed and 'vision' in (details.get('capabilities') or [])
     return [
         {'name': 'FFmpeg', 'ok': bool(shutil.which('ffmpeg') and shutil.which('ffprobe')), 'required': True,
          'fix': 'brew install ffmpeg'},
         {'name': 'Ollama running', 'ok': ollama, 'required': True, 'fix': 'Install Ollama from ollama.com and open it'},
-        {'name': f'Ollama model {model}', 'ok': has_model, 'required': True, 'fix': f'ollama pull {model}'},
+        {'name': f'Ollama model {model}', 'ok': installed, 'required': True, 'fix': f'ollama pull {model}'},
+        {'name': 'Model can see images (vision)', 'ok': vision, 'required': True,
+         'fix': f'ollama rm {model} && ollama pull {model}   (update Ollama first if it still lacks vision)'},
         {'name': 'yt-dlp (YouTube import, optional)', 'ok': bool(shutil.which('yt-dlp')), 'required': False,
          'fix': 'brew install yt-dlp'},
     ]
