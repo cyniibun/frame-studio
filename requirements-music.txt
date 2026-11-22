@@ -1,0 +1,4 @@
+# Optional: install in .venv-music using Python 3.12, never the clipping .venv.
+audio-separator[cpu]==0.48.0
+# Required by the separator's spec_utils; newer librosa no longer brings it transitively.
+audioread==3.1.0

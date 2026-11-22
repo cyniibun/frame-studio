@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Frame · Local Video Clipper</title><link rel="stylesheet" href="app.css"><link rel="stylesheet" href="audio.css"><link rel="stylesheet" href="assembly.css"><link rel="stylesheet" href="schedule.css"><link rel="stylesheet" href="tour.css"></head>
+<body>
+<aside class="sidebar">
+  <a class="brand" href="#" aria-label="Frame library"><span class="brand-mark"><i></i><i></i><i></i><i></i></span>frame<span class="brand-period">.</span></a>
+  <span class="eyebrow workspace">YOUR WORKSPACE</span>
+  <nav><button class="nav-item active" data-view="library"><span data-icon="library"></span>Clip library<span id="library-count" class="nav-count">0</span></button><button class="nav-item" data-view="bank"><span data-icon="film"></span>Clip banks</button><button class="nav-item" data-view="audio"><span data-icon="audio"></span>Audio library</button><button class="nav-item" data-view="create"><span data-icon="film"></span>Create videos<span id="assembly-job-dot" class="nav-count" hidden></span></button><button class="nav-item" data-view="schedule"><span data-icon="calendar"></span>Schedule</button><button class="nav-item" data-view="hooks"><span data-icon="layers"></span>Hooks</button><button class="nav-item" data-view="queue"><span data-icon="layers"></span>Clipping queue<span id="queue-dot"></span></button></nav>
+  <button class="new-batch" id="new-batch"><span data-icon="plus"></span>New batch</button>
+  <div class="sidebar-bottom"><button class="tutorial-button" id="tour-replay" type="button"><span data-icon="play"></span>Tutorial</button><div class="local-status"><span class="dot"></span>Runs on your Mac</div><p>Local processing.<br>TikTok sending is opt-in.</p><div class="version">FRAME / LOCAL STUDIO</div></div>
+</aside>
+<div class="workspace-main"><header class="topbar"><div class="breadcrumb">Workspace<span>/</span><strong id="breadcrumb">Clip library</strong></div><div class="private"><span data-icon="shield"></span>Private by default</div></header><main id="main"></main></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<dialog id="preview-dialog"><div class="dialog-top"><div><span class="eyebrow">SCENE PREVIEW</span><h2 id="preview-title"></h2></div><button class="icon-button" id="close-preview" aria-label="Close preview"><span data-icon="close"></span></button></div><div id="preview-media"></div><div id="preview-caption"></div><div id="preview-actions" hidden></div></dialog>
+<dialog id="remove-dialog" aria-labelledby="remove-title" aria-describedby="remove-description">
+  <form>
+    <h2 id="remove-title"></h2>
+    <p id="remove-description"></p>
+    <div id="remove-progress" hidden><progress aria-label="Removing item"></progress><span role="status" id="remove-status"></span></div>
+    <p id="remove-error" role="alert"></p>
+    <footer><button type="button" class="secondary" id="remove-cancel">Cancel</button><button type="submit" class="danger-button" id="remove-confirm"></button></footer>
+  </form>
+</dialog>
+<script src="frame-controls.js"></script><script src="audio.js"></script><script src="photos.js"></script><script src="photo-blocks.js"></script><script src="assembly.js"></script><script src="recipes.js"></script><script src="schedule.js"></script><script src="tour.js"></script><script src="app.js"></script></body></html>

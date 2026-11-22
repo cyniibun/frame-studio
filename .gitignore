@@ -1,0 +1,13 @@
+.venv/
+.cache/
+output/
+__pycache__/
+*.pyc
+.venv-music/
+desktop/Frame.app/
+work/backups/
+.DS_Store
+frame.json
+.pytest_cache/
+.superpowers/
+diagnostics/

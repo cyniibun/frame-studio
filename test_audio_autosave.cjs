@@ -1,0 +1,21 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const nodes={},calls=[],pending=[];
+const ctx=vm.createContext({console,Set,Map,crypto:require('crypto').webcrypto,setTimeout:()=>1,clearTimeout:()=>{},document:{querySelector:()=>null},window:{},$:id=>nodes[id]||null});
+vm.runInContext(fs.readFileSync('ui/audio.js','utf8'),ctx);
+ctx.api=async(path,request)=>{calls.push(request);return await new Promise(resolve=>pending.push(()=>resolve({...request.changes,id:request.id,revision:request.revision+1}))) };
+vm.runInContext("audioSong={id:'fixture',revision:1,title:'test',artist:'',notes:'',words:[{id:'word',text:'original',start:0,end:1,line:0}],sections:[]};audioTab='lyrics';audioChange(()=>audioSong.words[0].text='first')",ctx);
+(async()=>{
+ const first=vm.runInContext('audioSave(true)',ctx);
+ vm.runInContext("audioChange(()=>audioSong.words[0].text='second')",ctx);
+ await vm.runInContext('audioSave(true)',ctx);assert.equal(calls.length,1);
+ pending.shift()();await first;
+ assert.equal(vm.runInContext('audioSong.words[0].text',ctx),'second');
+ assert.equal(vm.runInContext('audioSong.revision',ctx),2);
+ const second=vm.runInContext('audioSave(true)',ctx);assert.equal(calls[1].revision,2);pending.shift()();await second;
+ assert.equal(vm.runInContext('audioDirty',ctx),false);
+ vm.runInContext('audioUndo()',ctx);assert.equal(vm.runInContext('audioSong.words[0].text',ctx),'first');
+ const undo=vm.runInContext('audioSave(true)',ctx);pending.shift()();await undo;assert.equal(calls[2].changes.words[0].text,'first');
+ ctx.api=async()=>{throw Error('offline')};await vm.runInContext("audioChange(()=>audioSong.words[0].text='kept');audioSave(true)",ctx);
+ assert.equal(vm.runInContext('audioDirty',ctx),true);assert.equal(vm.runInContext('audioSong.words[0].text',ctx),'kept');assert.equal(vm.runInContext('audioSaveError',ctx),'offline');
+ console.log('Autosave serializes revisions, preserves newer edits, persists Undo and retains failed saves.');
+})().catch(e=>{console.error(e);process.exitCode=1});

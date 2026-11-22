@@ -1,0 +1,118 @@
+# Frame
+
+Frame is a local Mac app for short-form video. It cuts long videos into scene clips, keeps them in
+searchable clip banks, and builds TikTok-style edits (clips + a song section + hook text) that export
+as ready-to-post MP4s. Everything runs on your Mac: no account, no uploads, no paid API.
+
+You bring your own footage and music. Frame does the cutting, organising and editing.
+
+## What you need
+
+- A Mac with Apple silicon (M1 or later)
+- About 15 GB free: Python packages, the Whisper speech model (~0.5 GB) and the local AI model
+- [Homebrew](https://brew.sh)
+
+`setup.command` installs everything else:
+
+| Tool | Why |
+|---|---|
+| Xcode Command Line Tools | builds Frame's small native window (`desktop/Clipper.m`) |
+| FFmpeg | all video and audio work |
+| Python 3.13 + `requirements.lock.txt` | the app, shot detection, Whisper transcription |
+| [Ollama](https://ollama.com) + `qwen3.5:latest` | groups shots into scenes and suggests tags and captions, locally |
+| yt-dlp (optional) | importing YouTube videos |
+
+## Install
+
+```bash
+git clone https://github.com/cyniibun/frame-studio.git
+cd frame-studio
+./setup.command
+```
+
+Setup asks where your **library** should live (default `~/Movies/Frame Library`) and saves it in
+`frame.json`. Then open Frame:
+
+```bash
+./Frame.command
+```
+
+Both files can also be double-clicked in Finder. If macOS blocks them the first time, right-click → Open.
+
+The first launch shows a short tour, including a check of what is installed. Replay it any time from
+**Tutorial** in the sidebar.
+
+## How it works
+
+1. **Library.** Inside your library folder make one folder per look or niche, named with a leading
+   `!` (for example `!gaming` or `!city nights`), and put source videos in it.
+2. **Clipping queue** (New batch). Choose a folder, Scan, pick a clipping style (or let Frame suggest
+   one per video) and Start clipping. Frame detects cuts, transcribes speech and asks the local model
+   to group shots into scenes. Clips are saved beside each original in a `clips/` folder. Originals
+   are never modified.
+3. **Clip library / Clip banks.** Review each video's scenes; browse, tag and collect clips.
+4. **Audio library.** Add songs you have the rights to use. Frame finds the beat, can transcribe
+   lyrics, and lets you mark the section used under your edits.
+5. **Create videos.** Make drafts from clips + a song section + a hook, adjust them in the editor and
+   export. Batch makes many drafts at once; Recipes save a reusable look. MP4s go to
+   `<library>/Frame Exports`.
+
+## Settings (`frame.json`)
+
+`frame.json` sits in the project folder and is not committed. Environment variables override it.
+Restart Frame after changing it.
+
+| Key | Env var | Meaning |
+|---|---|---|
+| `library` | `FRAME_LIBRARY` | your media library folder (can be on an external drive) |
+| `tiktok_account` | `FRAME_TIKTOK_ACCOUNT` | handle for the optional TikTok Studio scheduler; empty = off |
+| `research_folder` | `FRAME_RESEARCH` | optional folder with a `state.json` of hook research |
+
+```json
+{ "library": "~/Movies/Frame Library", "tiktok_account": "" }
+```
+
+## Optional extras
+
+- **TikTok Studio scheduler.** The Schedule page can upload exports to TikTok Studio in a dedicated
+  browser. It stays off until you set `tiktok_account`, then needs
+  `.venv/bin/python -m pip install -r requirements-schedule.txt` and
+  `.venv/bin/python -m playwright install chromium`. Nothing is sent until you complete a dry run and
+  turn on live scheduling. Automated posting can conflict with TikTok's rules; posting the exported
+  MP4s yourself is always an option.
+- **Send to phone.** Sends a hook-free render to your own iMessage so you can post from your phone
+  with TikTok's native text. Needs Messages signed in on the Mac.
+- **Vocal isolation for lyrics.** Uses a separate environment:
+  `python3.12 -m venv .venv-music && .venv-music/bin/pip install -r requirements-music.txt`.
+
+## Command line
+
+The clipping engine also runs on its own (more detail in `docs/ENGINE_NOTES.md`):
+
+```bash
+.venv/bin/python clipper.py analyze "/path/to/video.mp4"    # one video → output/<name>/review.html
+.venv/bin/python clipper.py batch "/path/to/folder"          # every video in a folder
+.venv/bin/python clipper.py export output/<name>/scenes.json # export reviewed scenes as clips
+```
+
+`.venv/bin/python clipping_app.py --browser` prints a local URL instead of opening the window, which
+is handy for debugging in a browser.
+
+## Where things are stored
+
+- `output/` (in the project folder): analysis, caches, drafts, the audio library and app state. It
+  holds your work, so keep it. It is ignored by git.
+- `<library>/!aesthetic/…/clips/`: exported clips, beside their sources.
+- `<library>/Frame Exports/`: finished edits.
+
+## Tests
+
+```bash
+.venv/bin/python -m unittest discover -p 'test_*.py'
+for t in test_*.cjs; do node "$t"; done
+```
+
+## Licence notes
+
+Bundled fonts are under the SIL Open Font License (see `ui/fonts/`). Use footage and music you have
+the rights to.
