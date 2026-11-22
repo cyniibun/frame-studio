@@ -105,6 +105,12 @@ is handy for debugging in a browser.
 - `<library>/!aesthetic/…/clips/`: exported clips, beside their sources.
 - `<library>/Frame Exports/`: finished edits.
 
+## For developers and coding agents
+
+Start with [`AGENTS.md`](AGENTS.md) (stack, commands, project rules) and
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) (modules, data files, API routes, pipelines).
+`CLAUDE.md` points Claude Code to the same files.
+
 ## Tests
 
 ```bash
