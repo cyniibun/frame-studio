@@ -23,7 +23,7 @@ What exists today is this repo: the local Mac app. There is no cloud component y
 | Decision | Detail |
 |---|---|
 | **This repo stays public for now, but it is NOT open source.** | It is under a proprietary license (`LICENSE`): viewing only, everything else needs the owner's written permission. Making it private is deferred until fundraising or when access control is needed. Don't raise it, and don't suggest open-source licenses. |
-| **YouTube import (yt-dlp) is not part of the product.** | Customers bring their own files. The code stays in this repo for now (`clipping_app.py` import route, `setup.command`) by the owner's choice; it is left out of the commercial build. Don't remove it unasked, and don't build product features on it. |
+| **YouTube import (yt-dlp) is not part of the product.** | Customers bring their own files. The owner keeps YouTube import in a separate private build. The code is still in this snapshot (`clipping_app.py` import route, `setup.command`) and is slated for removal here; don't build on it. |
 | **TikTok posting moves to the official TikTok Content Posting API.** | The current TikTok Studio browser automation (`schedule_studio.py`, Playwright) is a stopgap. Getting API access is routine paperwork (app registration and review), **not a real blocker**. Instagram (Graph API) and YouTube (Data API) follow the same pattern. Until approval: export and post manually, or use Send to phone. |
 | **JSON state files move to a SQL database.** | Planned and agreed; see "Data" below. Don't re-propose it as a new idea. Help design or implement it. |
 | **Don't write our own video encoder.** | See "Encoding" below for why and what we're doing instead. |
@@ -39,7 +39,7 @@ Labels: 🔴 must change before selling · 🟡 needed for a paid beta · 🟢 l
 |---|---|---|---|
 | 🟡 | TikTok posting by browser automation | `schedule_studio.py`, `studio_capture.py`, `check_schedule_browser.py`, `requirements-schedule.txt` | Replace with the TikTok Content Posting API once access is approved. Low risk to the timeline. Keep the dry-run and live gates for the API path. |
 | 🔴 | TikTok sound downloads (fetches sound pages and CDN audio with a browser user agent) | `tiktok_audio.py` | Out of the product: customers upload audio they own (labels own their catalog). A TikTok sound **link** can stay as metadata. |
-| 🔴 | YouTube import | `clipping_app.py` (YouTube import), `setup.command` | Stays in this repo for now; left out of the commercial build (decided above). The product imports from local files, Dropbox, Google Drive, Frame.io or a DAM (digital asset library) link. |
+| 🔴 | YouTube import | `clipping_app.py` (YouTube import), `setup.command` | Remove from this repo (decided above). Replace with import from local files, Dropbox, Google Drive, Frame.io or a DAM (digital asset library) link. |
 | 🟡 | Hook research depends on an external TikTok monitor | `hook_research.py`, `frame_config.RESEARCH_FOLDER` | Product version uses each customer's own analytics through official APIs, plus hooks they enter. |
 
 ### Encoding (open problem: needs a decision)
@@ -105,7 +105,7 @@ this with a lawyer before launch.**
 
 ## Order of work
 
-1. Remove TikTok sound downloads and `sports_batch.py` from the commercial build (YouTube import stays in this repo for now).
+1. Remove YouTube import and TikTok sound downloads from this repo; remove `sports_batch.py`.
 2. Apply for TikTok, Meta and YouTube API access now (approval takes weeks) and build the TikTok posting adapter
    behind the existing schedule gates.
 3. Per-user time zone and multiple accounts.
