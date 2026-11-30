@@ -6,7 +6,7 @@ on the user's Mac. Read this file first, then `docs/ARCHITECTURE.md` for the mod
 
 **Before suggesting product, business or infrastructure changes, read `docs/ROADMAP.md`.** It records
 where the project stands (moving from a personal Mac tool to a product for labels and IP holders), the
-decisions already made, and the planned order of work. Don't re-propose what it lists as decided.
+decisions already made, and the planned order of work. Don't re-propose what it lists as decided. The code is proprietary (`LICENSE`), not open source.
 
 ## Stack (no build step)
 

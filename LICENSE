@@ -1,0 +1,62 @@
+Frame Proprietary License
+
+Copyright (c) 2026 cyniibun. All rights reserved.
+
+This repository and everything in it, including the source code, user interface, designs,
+documentation and other materials (together, the "Software"), is the confidential and proprietary
+property of the copyright holder above (the "Owner"). It is NOT open source. Its being publicly
+visible does not grant any license to it.
+
+1. What you may do without asking
+
+   You may view the Software on GitHub, as GitHub's Terms of Service allow for public repositories.
+   Nothing else is permitted unless the Owner gives you permission in writing.
+
+2. What you may do with written permission
+
+   If the Owner has invited you in writing (for example as a collaborator or reviewer), you may
+   download, run and modify the Software privately, only to evaluate it or to work on it for the
+   Owner, and only for as long as that permission lasts. The Owner may withdraw it at any time. When
+   it ends, you must stop using the Software and delete your copies.
+
+3. What you may not do
+
+   Without the Owner's prior written permission, you may not:
+   a. copy, modify, adapt, translate or create derivative works of the Software;
+   b. distribute, publish, sublicense, sell, rent, lease or otherwise make the Software, or any part
+      of it, available to anyone else, including as a hosted or online service;
+   c. use the Software, or any part of it, for any commercial purpose, or to build a product or
+      service that competes with it;
+   d. use the Software, or any part of it, to train, fine-tune or evaluate machine-learning models,
+      or include it in a dataset;
+   e. reverse engineer the Software's design for any purpose listed in (a) to (d); or
+   f. remove or change this license or any copyright or proprietary notice.
+
+4. Contributions
+
+   If you send the Owner any code, ideas, feedback or other material for the Software
+   ("Contributions"), you grant the Owner a perpetual, worldwide, irrevocable, royalty-free,
+   exclusive license to use, modify, distribute and sublicense those Contributions for any purpose,
+   and you confirm you have the right to grant it. The Owner may ask you to sign a separate
+   contributor agreement.
+
+5. Third-party components
+
+   Some files are third-party works under their own licenses, which still apply to them: for
+   example the fonts in `ui/fonts/` (SIL Open Font License, license files included). Tools Frame
+   calls but does not include, such as FFmpeg, Python packages and AI models, are covered by their
+   own licenses.
+
+6. No warranty
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING THE
+   WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT
+   SHALL THE OWNER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM THE SOFTWARE OR
+   ITS USE.
+
+7. Termination
+
+   Any use that breaks this license ends any permission you have been given, automatically and
+   immediately. The Owner keeps all rights and remedies available under law.
+
+For permission requests, contact the Owner through GitHub: https://github.com/cyniibun

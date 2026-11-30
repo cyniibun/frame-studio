@@ -125,7 +125,9 @@ Where the project is heading (a product for labels and IP holders), what's decid
 for t in test_*.cjs; do node "$t"; done
 ```
 
-## Licence notes
+## Licence
 
-Bundled fonts are under the SIL Open Font License (see `ui/fonts/`). Use footage and music you have
-the rights to.
+Frame is proprietary software, not open source. All rights reserved; see [`LICENSE`](LICENSE). You may
+view this repository, but copying, modifying, redistributing or using it needs the owner's written
+permission. Bundled fonts are under the SIL Open Font License (see `ui/fonts/`). Use footage and
+music you have the rights to.
