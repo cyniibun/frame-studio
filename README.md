@@ -115,6 +115,9 @@ Start with [`AGENTS.md`](AGENTS.md) (stack, commands, project rules) and
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) (modules, data files, API routes, pipelines).
 `CLAUDE.md` points Claude Code to the same files.
 
+Where the project is heading (a product for labels and IP holders), what's decided and what's next:
+[`docs/ROADMAP.md`](docs/ROADMAP.md).
+
 ## Tests
 
 ```bash

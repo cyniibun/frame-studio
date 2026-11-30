@@ -4,6 +4,10 @@ Frame is a local macOS app for short-form video: it clips long videos into scene
 and builds TikTok-style edits (clips + song section + hook text) that export as MP4. Everything runs
 on the user's Mac. Read this file first, then `docs/ARCHITECTURE.md` for the module map.
 
+**Before suggesting product, business or infrastructure changes, read `docs/ROADMAP.md`.** It records
+where the project stands (moving from a personal Mac tool to a product for labels and IP holders), the
+decisions already made, and the planned order of work. Don't re-propose what it lists as decided.
+
 ## Stack (no build step)
 
 - **Backend:** Python 3.13 standard-library HTTP server (`clipping_app.py`), bound to 127.0.0.1 with a
