@@ -1,6 +1,6 @@
 # Frame: where we are and what's next
 
-**Last updated:** 2026-11-30. **Audience:** collaborators and their coding agents. Read this before suggesting
+**Last updated:** 2026-12-08. **Audience:** collaborators and their coding agents. Read this before suggesting
 product, business or infrastructure work: it records decisions already made, so please don't re-propose them.
 
 ## Where we are
@@ -26,7 +26,7 @@ What exists today is this repo: the local Mac app. There is no cloud component y
 | **YouTube import (yt-dlp) is not part of the product.** | Customers bring their own files. The owner keeps YouTube import in a separate private build. The code is still in this snapshot (`clipping_app.py` import route, `setup.command`) and is slated for removal here; don't build on it. |
 | **TikTok posting moves to the official TikTok Content Posting API.** | The current TikTok Studio browser automation (`schedule_studio.py`, Playwright) is a stopgap. Getting API access is routine paperwork (app registration and review), **not a real blocker**. Instagram (Graph API) and YouTube (Data API) follow the same pattern. Until approval: export and post manually, or use Send to phone. |
 | **JSON state files move to a SQL database.** | Planned and agreed; see "Data" below. Don't re-propose it as a new idea. Help design or implement it. |
-| **Don't write our own video encoder.** | See "Encoding" below for why and what we're doing instead. |
+| **Encoding is an open decision, not settled.** | x264 (GPL) must not ship inside the desktop app. Hardware encoders, OpenH264, a commercial x264 license, AV1 and our own encoder are all on the table; see "Encoding" below for the findings and recommended sequence. Don't dismiss any of them without reading it. |
 | **Hybrid desktop + web, not desktop-only or cloud-only.** | Settled; see "Where we are". |
 
 ## Roadblocks and status
@@ -42,28 +42,123 @@ Labels: 🔴 must change before selling · 🟡 needed for a paid beta · 🟢 l
 | 🔴 | YouTube import | `clipping_app.py` (YouTube import), `setup.command` | Remove from this repo (decided above). Replace with import from local files, Dropbox, Google Drive, Frame.io or a DAM (digital asset library) link. |
 | 🟡 | Hook research depends on an external TikTok monitor | `hook_research.py`, `frame_config.RESEARCH_FOLDER` | Product version uses each customer's own analytics through official APIs, plus hooks they enter. |
 
-### Encoding (open problem: needs a decision)
+### Encoding (open: needs a decision)
 
-**The problem.** Final exports and some clipping use FFmpeg with **`libx264`** (`assembly_worker.py`, `clipper.py`).
-x264 is GPL. Bundling a GPL encoder in a closed-source app we *distribute* would force us to release our source
-under GPL. Apple's built-in encoder (`h264_videotoolbox`, already used for some steps) avoids that, but it only
-exists on Macs, and we also need Windows and a web app.
+**The problem is narrower than "replace FFmpeg".** FFmpeg does many jobs in Frame, and only one of them has a
+license problem:
 
-**Why not write our own encoder.** The obstacle is x264's *copyright license*, not H.264 itself. A home-made
-H.264 encoder would take years to match x264's quality and would still owe the same H.264 patent royalties as any
-other encoder. The licensing can be solved with existing encoders:
+| Job | In Frame | License | Replace ourselves? |
+|---|---|---|---|
+| Decoding | Reads every input (MOV, MKV, iPhone HEVC, AV1…) | FFmpeg's own decoders: LGPL | No: supporting every format is decades of work. |
+| Filters | 9:16 crop/scale, StretchTok stretch, photo flashes and stacks, colour conversion | LGPL | No. |
+| Hook text (libass) | Burns in hooks; the editor preview is tuned to libass metrics (`assemblyFontHeight`) | ISC (permissive) | No. |
+| Audio | Song cut and mix, AAC encoding | FFmpeg's native AAC encoder: LGPL | No. |
+| MP4 muxing | Packs video + audio, faststart | LGPL | Not worth it. |
+| **H.264 encoding** | **`libx264` for previews and final exports** | **GPL** | **The only piece in question.** |
 
-| Surface | Recommended approach |
-|---|---|
-| **Web app** | **Render on our servers with the current FFmpeg + x264 pipeline.** GPL obligations apply when software is *distributed*. Running it on our own servers to make files for users is not distribution, so the existing export code and its quality tests carry over unchanged. Optional: in-browser previews with the WebCodecs `VideoEncoder` API (uses the browser's own encoder, nothing for us to license). |
-| **Desktop app (Mac + Windows)** | Ship an **LGPL-only FFmpeg build** (no `--enable-gpl`, so no x264) and encode with the operating system's or GPU's encoder: `h264_videotoolbox` (Mac), `h264_mf` / Media Foundation, `h264_nvenc`, `h264_qsv`, `h264_amf` (Windows). LGPL allows use from a closed-source app if FFmpeg stays a separate, replaceable library. For machines without a usable hardware encoder, either fall back to Cisco's **OpenH264** (BSD-licensed; Cisco covers patent royalties only when its prebuilt binary is downloaded at runtime, not when we bundle or compile it), or send the job to cloud rendering. |
-| **Alternative** | Buy a **commercial x264 license** (offered by x264's developers). Then x264 can ship everywhere and output matches today's exactly. Worth pricing before committing to the hardware-encoder route. |
+Today's final export settings (`assembly_worker.py`): x264 High@4.1, `-preset medium -crf 18`, capped at
+`-maxrate 12M -bufsize 24M`, 1 s closed GOPs (`-g 30 -keyint_min 30 -sc_threshold 0`), 30 fps CFR, bt709 limited
+range. Previews use `-preset veryfast -crf 22/26`. Some clipping steps already use `h264_videotoolbox`
+(`clipper.py`, `clipping_queue.py`).
 
-Whichever route: keep the existing export-spec checks (H.264 High, 30 fps CFR, 1 s closed GOPs, bt709 limited
-range, AAC-LC 48 kHz, faststart; see `assembly_worker.py` and `test_photo_render.py`) and run them against each
-encoder, because hardware encoders differ in quality and in which settings they honour. Separately, H.264 patent
-royalties (the Via LA AVC pool) can apply to encoders we ship. There are free thresholds, but **confirm all of
-this with a lawyer before launch.**
+So the job is: **ship an FFmpeg build without GPL parts (no `--enable-gpl`, no x264) and put a different H.264
+encoder in x264's place.** LGPL allows a closed-source app to use FFmpeg as long as FFmpeg stays a separate,
+replaceable library (dynamic linking) and we include its license and notices.
+
+**Two facts shape every option:**
+1. **Copyright and patents are separate problems.** Replacing x264 fixes the GPL *copyright* issue. H.264 itself
+   is covered by *patents* (pooled by Via LA, formerly MPEG LA), which can apply to any H.264 encoder we ship,
+   including one we write. There are royalty-free volume thresholds. **Confirm with a lawyer before launch.**
+2. **TikTok, Instagram and YouTube re-encode every upload.** Our export is a master, not what viewers see.
+   It needs to look clean, not be maximally efficient, so a less efficient encoder can make up the difference
+   with more bitrate. This is what makes the options below viable.
+
+#### Option A: the operating system's / GPU's hardware encoder (recommended default for desktop)
+
+| Encoder (FFmpeg name) | Where it exists | Notes |
+|---|---|---|
+| Apple VideoToolbox (`h264_videotoolbox`) | Every Mac Frame supports (Apple silicon) | Already used in Frame's clipping steps. Very fast, low CPU. Supports High profile, bitrate targets and, on Apple silicon, a constant-quality mode (`-q:v`). Fewer tuning knobs than x264. |
+| Windows Media Foundation (`h264_mf`) | Windows 10/11 | A wrapper that uses whatever H.264 encoder Windows provides: the GPU's if present, otherwise Microsoft's own software encoder. That makes it a fallback even on machines with no usable GPU encoder. "N" editions of Windows lack it until the Media Feature Pack is installed. |
+| NVIDIA NVENC (`h264_nvenc`) | GeForce / RTX / Quadro GPUs | The best hardware H.264 quality on Windows on recent generations. Consumer cards cap how many encodes run at once; Frame's processing slot already runs one export at a time. |
+| Intel Quick Sync (`h264_qsv`) | Most Intel CPUs with integrated graphics | Good quality on recent chips. Needs Intel's media runtime (oneVPL) and current drivers. |
+| AMD AMF (`h264_amf`) | Radeon GPUs, Ryzen APUs | Historically the weakest H.264 quality of the three GPU vendors. Fine at a high bitrate. |
+
+**Why it's the default:** nothing for us to license or bundle. The encoder comes with the OS or the GPU driver,
+and its H.264 patent licensing is generally handled by the OS/hardware vendor (confirm with the lawyer). It's
+also much faster than x264, which matters for batch recipes.
+
+**What it costs us:**
+- **Output differs by machine.** Each encoder honours a different subset of settings (B-frames, GOP length,
+  profile/level, rate control), and quality varies by chip generation. A Mac and a Windows laptop won't produce
+  byte-identical exports.
+- **Lower quality per bit than x264 `medium`.** Compensate with bitrate. Instead of CRF 18 with a 12M cap, target
+  a fixed high bitrate (starting point to measure: roughly 15–20 Mbps for 1080×1920 at 30 fps) and check that
+  uploads still fit each platform's file-size limits.
+- **Detection and fallback logic.** At startup, probe each candidate by encoding a tiny test clip, not just by
+  checking whether FFmpeg lists it, because a listed encoder can still fail on a machine without the right
+  driver. Order: Mac → VideoToolbox. Windows → NVENC, then QSV, then AMF, then `h264_mf`. Then Option B or cloud
+  rendering.
+- **Testing per encoder.** Run the existing export-spec checks (`test_photo_render.py`: High@4.1, 30 fps CFR,
+  1 s closed GOPs, bt709 limited, AAC-LC 48 kHz, faststart) against each encoder, relaxing only what an encoder
+  genuinely can't do. Add a visual-quality score (VMAF against an x264 reference) so "looks fine" is measured.
+
+#### Option B: Cisco's OpenH264 (cross-platform software fallback)
+
+- **What it is:** an open-source H.264 encoder from Cisco, BSD-licensed (permissive, fine for closed source).
+  FFmpeg supports it as `libopenh264`. Firefox uses it for video calls.
+- **The patent catch:** Cisco pays the H.264 patent royalties **only for its own prebuilt binaries, downloaded
+  from Cisco by the end user's machine**, for example on first launch. If we compile it ourselves or bundle the
+  binary in our installer, Cisco's coverage doesn't apply and the royalties are ours. So the app would download
+  Cisco's binary at setup, with a clear notice, the way Firefox does.
+- **Quality:** built for real-time video calls, not mastering. It's less efficient than x264, has fewer
+  features (historically Baseline-class, no B-frames), and our High-profile spec check would have to allow
+  Baseline/Main for this path. As with Option A, a higher bitrate makes up for most of it, since platforms
+  re-encode anyway.
+- **Where it fits:** the universal fallback when no hardware encoder works (old Intel Macs, unusual Windows
+  machines, Linux), and the same encoder on every platform when we want consistency.
+
+#### Option C: commercial x264 license
+
+x264's developers sell a commercial license that removes the GPL obligation. Exports would match today's exactly,
+on every platform, with no detection logic. Patent royalties still apply separately. **Get a price before
+committing to A + B**: it may be cheaper than the engineering time.
+
+#### Option D (web app): x264 on our own servers
+
+GPL obligations apply when software is *distributed*. Running x264 on our servers to render files for users
+isn't distribution, so the cloud renderer can keep today's FFmpeg + x264 pipeline and its tests unchanged.
+Optional: in-browser previews with the WebCodecs `VideoEncoder` API, which uses the browser's own encoder, so
+there's nothing for us to license.
+
+#### Research track 1: AV1 instead of H.264
+
+AV1 was designed to be royalty-free, and its main encoders (SVT-AV1, rav1e, libaom) are permissively licensed,
+so a closed-source app could bundle one. That would remove *both* the copyright and the patent problem.
+**Open question:** whether TikTok, Instagram and YouTube all reliably accept AV1 uploads (and through their
+posting APIs). Check each platform's documented upload specs and API-accepted formats. Per `AGENTS.md`, never
+test by publishing a real post. AV1 encoding is also slower than hardware H.264.
+
+#### Research track 2: our own encoder
+
+Not ruled out, but last in line. What it involves: colour conversion, macroblock prediction (intra + motion
+search), transform and quantization, entropy coding (CAVLC first; CABAC is harder), rate control and a valid
+bitstream.
+- **Effort:** a basic working encoder is roughly 1–3 months for someone who already knows codecs. Matching x264's
+  efficiency is years. But because platforms re-encode, we'd target **high-bitrate masters**, not x264's
+  efficiency.
+- **Upsides:** identical output on every machine; one codebase that compiles to native and to WebAssembly for
+  the web app; proprietary technology.
+- **Downsides:** H.264 patent royalties still apply (a home-made AV1 encoder would avoid them); and it competes
+  for engineering time with the TikTok API, the SQL move and the cloud layer, which is what customers pay for.
+- **Language:** Rust or C with SIMD, so the same code targets Mac, Windows and WebAssembly.
+
+#### Recommended sequence
+
+1. **Now:** price Option C. In parallel, prototype A + B behind one `encoder` setting in `assembly_worker.py`
+   (and the preview/clipping paths), with startup probing and per-encoder spec + VMAF tests.
+2. Pick C, or A + B, based on price and the measured quality at the chosen bitrate.
+3. Web app: Option D from the start.
+4. Research track 1 (AV1 acceptance) on paper, in parallel. Research track 2 only if A–D all fall short.
 
 ### Packaging and install
 
@@ -110,8 +205,8 @@ this with a lawyer before launch.**
    behind the existing schedule gates.
 3. Per-user time zone and multiple accounts.
 4. Storage layer + SQLite migration of the JSON state.
-5. Decide the encoding route (price a commercial x264 license vs LGPL FFmpeg + hardware encoders), then build
-   signed installers with bundled Python and FFmpeg.
+5. Decide the encoding route (see "Encoding": price a commercial x264 license, prototype hardware encoders +
+   OpenH264), then build signed installers with bundled Python and an LGPL FFmpeg.
 6. License keys, crash reporting, usage tracking → private beta with 2–3 design partners (labels, artist
    managers, fan-page agencies).
 7. Cloud layer: logins, teams, approvals, API scheduling, analytics, cloud rendering, Postgres.
