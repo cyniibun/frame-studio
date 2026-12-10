@@ -262,7 +262,7 @@ class StretchTokCreateTests(unittest.TestCase):
             self.assertEqual((d['frames'],d['reframe'],d['stretch']),(450,'9:16',True))
         self.assertEqual([d['title'] for d in drafts],['GTA 6 · Drop · 01','GTA 6 · Drop · 02','GTA 6 · Drop · 03'])
     def test_unknown_modes_and_aspects_are_refused(self):
-        with self.assertRaisesRegex(ValueError,'montage or StretchTok'):self.create(mode='collage',clips=['long'])
+        with self.assertRaisesRegex(ValueError,'montage, StretchTok, GIFTok or image'):self.create(mode='collage',clips=['long'])
         with self.assertRaisesRegex(ValueError,'9:16, 3:4'):self.create(clip_id='long',clip_start=0,aspect='16:10')
 
 
@@ -301,6 +301,31 @@ class StretchTokRenderTests(unittest.TestCase):
                 self.assertGreater(frame[y,15,0],180);self.assertLess(frame[y,15,2],90)      # red left edge
                 self.assertGreater(frame[y,345,2],180);self.assertLess(frame[y,345,0],90)    # blue right edge
 
+
+class GifTokRenderTests(unittest.TestCase):
+    def test_looped_gif_renders_full_length_without_drift(self):
+        import single_shot
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp=Path(tmp);gif=tmp/'count.gif';song=tmp/'song.wav'
+            subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=gray:s=160x120:r=10,format=gray,geq=lum=N*35','-frames:v','7',str(gif)],check=True)
+            subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','sine=frequency=220:duration=6',str(song)],check=True)
+            clip=tmp/'count.mp4';duration=single_shot.convert_gif(gif,clip)
+            self.assertAlmostEqual(duration,.7,delta=.02)
+            store=assembly.Store(tmp/'assembly')
+            asset={'id':'g','title':'count','duration':duration,'source':clipper.signature(clip)}
+            audio={'source':clipper.signature(song),'section':{'start':0,'end':5},'duration':5,'words':[]}
+            draft=store.create({**assembly.stretch_look({},'9:16'),'title':'GIFTok','frames':150,'audio':audio,'assets':[asset],'mode':'giftok',
+                                'sequence':[{'clip_id':'g','in':0,'frames':150,'speed':1,'loop':True}],'hook':'','clip_audio':0})
+            folder=store.folder(draft['id'])
+            clipper.save(folder/'render.json',draft);clipper.save(folder/'job.json',{'phase':'queued','pid':os.getpid(),'kind':'preview'})
+            assembly_worker.run(store.root,draft['id'])
+            self.assertEqual(store.job(draft['id'])['phase'],'complete',store.job(draft['id']).get('message'))
+            raw=subprocess.check_output(['ffmpeg','-v','error','-i',str(folder/'preview.mp4'),'-f','rawvideo','-pix_fmt','gray','pipe:1'])
+            frames=np.frombuffer(raw,np.uint8).reshape(-1,640,360).astype(int)
+            self.assertEqual(len(frames),150)
+            for k in range(1,7):   # every 0.7 s (21 frames at 30 fps) the GIF is back on its first frame
+                self.assertLess(np.abs(frames[21*k]-frames[0]).mean(),4,k)
+            self.assertGreater(np.abs(frames[10]-frames[0]).mean(),40)   # mid-loop the GIF has moved on
 
 def sfnt_tables(path):
     import struct

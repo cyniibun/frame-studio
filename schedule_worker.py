@@ -63,6 +63,7 @@ class ScheduleWorker:
         self.signal = threading.Event()
         self.stop = threading.Event()
         self.review_requested = False
+        self.phone = None  # Frame's Send to phone, wired up by the app
 
     @staticmethod
     def pending(data):
@@ -98,9 +99,20 @@ class ScheduleWorker:
             self.signal.wait(8)
             self.signal.clear()
             try:
+                self.phone_tick()
+            except Exception as error:
+                self.issue('Timed phone send: ' + str(error))
+            try:
                 self.tick()
             except Exception as error:
                 self.issue(str(error))
+
+    def phone_tick(self):
+        if self.phone is None:
+            return
+        names = self.calendar.claim_phone()
+        if names:
+            self.phone(names)
 
     def issue(self, message):
         with self.calendar.locked(write=True) as data:

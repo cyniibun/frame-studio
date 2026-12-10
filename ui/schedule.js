@@ -69,13 +69,14 @@ function schedulePhoneStatus(item){
  if(job&&['queued','running'].includes(job.phase))return job.stage||'Preparing phone copy';
  if(job?.phase==='error')return 'Phone send failed · '+job.message;
  if(item.phone_sent_at)return 'Sent to phone · '+new Date(item.phone_sent_at).toLocaleString('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+ if(item.phone_auto&&item.assigned)return 'Sends to phone at '+new Date(Date.parse(item.assigned)-30*60000).toLocaleString('en-US',{timeZone:'America/New_York',hour:'numeric',minute:'2-digit'})+' ET';
  return '';
 }
 function scheduleExportRow(item){
  const phone=schedulePhoneStatus(item),busy=['queued','running'].includes(item.phone_job?.phase);
  return '<div class="schedule-export-row"><input type="checkbox" aria-label="Select '+esc(item.title)+' for phone" data-schedule-phone="'+esc(item.name)+'" '+(schedulePhoneSelection.has(item.name)?'checked':'')+(busy?' disabled':'')+'>'+
  '<button type="button" class="schedule-export" draggable="'+!item.confirmed+'" data-schedule-export="'+esc(item.name)+'" aria-pressed="'+(item.name===scheduleName)+'"><strong>'+esc(item.title)+'</strong><small>'+esc(item.confirmed?'Scheduled':item.assigned?'Assigned · '+scheduleDay(item.assigned.slice(0,10))+' '+scheduleTime(item.assigned)+' ET':item.track||(item.title==='Unlinked export'?item.name:'Ready to assign'))+'</small>'+
- (phone?'<small class="schedule-phone-status" data-phase="'+esc(item.phone_job?.phase||'sent')+'">'+esc(phone)+'</small>':'')+'</button></div>';
+ (phone?'<small class="schedule-phone-status" data-phase="'+esc(item.phone_job?.phase||(item.phone_sent_at?'sent':'timed'))+'">'+esc(phone)+'</small>':'')+'</button></div>';
 }
 function scheduleExportEditor(item){
  if(!item)return '<p class="helper">Choose an export to assign a slot or edit its caption.</p>';
@@ -93,7 +94,8 @@ function scheduleExportEditor(item){
  '<button type="button" class="secondary" id="schedule-original-audio">'+(item.original_audio?'✓ Using video’s original audio':'Use video’s original audio · No added sound')+'</button>'+
  '<label>TikTok sound link · optional<input name="sound_url" type="url" maxlength="500" value="'+esc(item.sound_url)+'"></label>'+
  '<label class="schedule-check"><input name="manual_sound" type="checkbox" '+(item.manual_sound?'checked':'')+'> I’ll select this sound manually in TikTok</label>'+
- '<label class="schedule-check"><input name="ready" type="checkbox" '+(item.ready?'checked':'')+'> Ready for automatic scheduling</label><button class="secondary" type="submit">Save track details</button></form>'+
+ '<label class="schedule-check"><input name="ready" type="checkbox" '+(item.ready?'checked':'')+'> Ready for automatic scheduling</label>'+
+ '<label class="schedule-check"><input name="phone_auto" type="checkbox" '+(item.phone_auto?'checked':'')+'> Send to my phone 30 minutes before its slot</label><button class="secondary" type="submit">Save track details</button></form>'+
  (!disabled?'<form id="schedule-assignment"><label>'+(item.assigned?'Move to slot':'Choose slot')+'<select name="slot" required><option value="">Select an open slot</option>'+
  options.map(slot=>'<option value="'+esc(slot.slot)+'">'+scheduleDay(slot.slot.slice(0,10))+' · '+scheduleTime(slot.slot)+' ET</option>').join('')+
  '</select></label><button type="submit" class="secondary" '+(!options.length?'disabled':'')+'>'+(item.assigned?'Move assignment':'Assign slot')+'</button></form>':'')+
@@ -154,7 +156,7 @@ function renderSchedule(){
  settings.onsubmit=event=>{event.preventDefault();scheduleUpdate('settings',{live:settings.elements.live.checked,auto:settings.elements.auto.checked,genre:settings.elements.genre.value},'Saving settings')};
  if(!selected)return;
  const context=$('#schedule-context'),assign=$('#schedule-assignment'),caption=$('#schedule-caption');
- context.onsubmit=event=>{event.preventDefault();const fields=context.elements;scheduleUpdate('context',{export:selected.name,track:fields.track.value,genre:fields.genre.value,hook:fields.hook.value,...(fields.caption?{caption:fields.caption.value}:{}),sound_url:fields.sound_url.value,manual_sound:fields.manual_sound.checked,original_audio:!fields.sound_url.value&&Boolean(selected.original_audio),ready:fields.ready.checked},'Saving track details')};
+ context.onsubmit=event=>{event.preventDefault();const fields=context.elements;scheduleUpdate('context',{export:selected.name,track:fields.track.value,genre:fields.genre.value,hook:fields.hook.value,...(fields.caption?{caption:fields.caption.value}:{}),sound_url:fields.sound_url.value,manual_sound:fields.manual_sound.checked,original_audio:!fields.sound_url.value&&Boolean(selected.original_audio),ready:fields.ready.checked,phone_auto:fields.phone_auto.checked},'Saving track details')};
  $('#schedule-original-audio').onclick=()=>scheduleUpdate('context',{export:selected.name,original_audio:true},'Keeping video audio');
  if(assign)assign.onsubmit=event=>{event.preventDefault();scheduleUpdate('assign',{export:selected.name,slot:assign.elements.slot.value},'Assigning export')};
  if($('#schedule-unassign'))$('#schedule-unassign').onclick=()=>scheduleUpdate('unassign',{export:selected.name,slot:selected.assigned},'Removing from upload queue');

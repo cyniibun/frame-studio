@@ -66,6 +66,9 @@ Use `FRAME_LIBRARY=/tmp/some-folder` to test against a throwaway library.
 10. **Keep the UI polished and consistent:** reuse `ui/frame-controls.js` and existing CSS tokens
    (`--accent`, `--panel`, …); preserve scroll, selection and undo when re-rendering.
 11. **Escape everything rendered into HTML** with `esc()`; POST endpoints check `Origin`.
+12. **API keys stay on the server.** Read them only through `frame_secrets.get(name)`; never return
+   them in an API response, render them in the UI, log them or commit them (`.env.local` is gitignored).
+   Every `api.giphy.com` call goes through `giphy.HourlyLimit`.
 
 ## Where to start for common tasks
 
@@ -77,6 +80,10 @@ Use `FRAME_LIBRARY=/tmp/some-folder` to test against a throwaway library.
 | Drafts, editor, export | `assembly.py`, `assembly_worker.py`, `ui/assembly.js` |
 | Batch recipes | `recipes.py`, `ui/recipes.js` |
 | Photo banks / photo blocks | `photo_library.py`, `photo_moments.py`, `ui/photos.js`, `ui/photo-blocks.js` |
+| Image drafts, GIFToks, GIF import | `single_shot.py`, `ui/single-shot.js` |
+| Review feed | `review_feed.py`, `ui/review-feed.js`, `ui/platform-chrome.js` |
+| Giphy search, hook→GIF suggestions, GIF inbox | `giphy.py`, `hook_gifs.py`, `gif_inbox.py` |
+| API keys | `frame_secrets.py` (Keychain → env → `.env.local`) |
 | Scheduler | `schedule.py`, `schedule_worker.py`, `schedule_studio.py`, `ui/schedule.js` |
 | First-launch tour | `ui/tour.js`, `ui/tour.css`, `api/config` + `api/tour` in `clipping_app.py` |
 | Setup / settings | `setup.command`, `frame_config.py` |

@@ -7,6 +7,11 @@ __pycache__/
 desktop/Frame.app/
 work/backups/
 .DS_Store
+
+# API keys: never commit. Prefer the macOS Keychain (see frame_secrets.py).
+.env
+.env.*
+!.env.example
 frame.json
 .pytest_cache/
 .superpowers/

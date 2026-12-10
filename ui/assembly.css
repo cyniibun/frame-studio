@@ -294,3 +294,25 @@ main.assembly-editing{padding:18px 28px}.assembly-editing .assembly-editor-headi
 .assembly-mode,.assembly-stretch-short button{min-width:0;white-space:normal}
 .assembly-mode span,.assembly-stretch-short span{white-space:normal}
 .recipe-form .assembly-stretch-short{grid-template-columns:1fr}
+
+.assembly-clip-audio{display:flex;align-items:center;gap:12px}.assembly-clip-audio input{flex:1;min-width:0}.assembly-clip-audio output{white-space:nowrap;min-width:9ch}
+[data-clip-audio][aria-pressed=true]{background:var(--accent);color:var(--accent-dark);border-color:var(--accent)}
+.assembly-mix{display:block;width:100%;margin-top:10px}
+.assembly-day{display:flex;align-items:baseline;gap:10px;padding-bottom:9px;border-bottom:1px solid var(--line);font-size:15px!important;font-weight:550}
+.assembly-day span{font-size:11px;font-weight:400;color:var(--muted);font-variant-numeric:tabular-nums}
+.assembly-day .text-button{margin-left:auto;font-weight:450}
+.assembly-draft-sort{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+.assembly-draft-sort select{padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text);font-size:12px}
+.assembly-project-grid p.assembly-draft-created{color:#767c6c;font-variant-numeric:tabular-nums}
+
+/* Single-shot posts: image editor canvas, type badges and filter. */
+.assembly-image-canvas{position:relative;overflow:hidden;background:#000;container-type:size}
+.assembly-image-canvas img{position:absolute;inset:0;width:100%;height:100%}
+.assembly-image-backdrop{object-fit:cover;filter:blur(18px) brightness(.85);transform:scale(1.08)}
+.assembly-image-hook{position:absolute;left:6%;right:6%;transform:translateY(-50%);text-align:center;color:#fff;font-family:'EB Garamond',serif;line-height:1.15;text-shadow:0 0 3px #000,0 0 3px #000,0 0 3px #000;white-space:normal;pointer-events:none}
+.assembly-project-cover{position:relative}
+.assembly-kind-badge{position:absolute;left:6px;top:6px;padding:1px 7px;border-radius:999px;background:rgba(0,0,0,.72);color:#fff;font-size:11px;font-weight:600;letter-spacing:.02em}
+.assembly-type-filter{margin:0 0 12px}
+
+/* Solarize (SOLAR//NEG): picture layers only; #frame-solar in index.html samples the export curve. */
+.assembly-canvas[data-solarize=solar] :is(#assembly-video,#assembly-outgoing,#assembly-frame-surface){filter:url(#frame-solar)}.assembly-canvas[data-solarize=solar_bw] :is(#assembly-video,#assembly-outgoing,#assembly-frame-surface){filter:grayscale(1) url(#frame-solar)}.assembly-canvas[data-solarize=negative] :is(#assembly-video,#assembly-outgoing,#assembly-frame-surface){filter:invert(1)}.assembly-canvas[data-solarize=negative_bw] :is(#assembly-video,#assembly-outgoing,#assembly-frame-surface){filter:grayscale(1) invert(1)}

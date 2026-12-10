@@ -7,6 +7,7 @@ import random
 from contextlib import contextmanager
 import fcntl
 import math
+import os
 from pathlib import Path
 import re
 import time
@@ -27,7 +28,7 @@ HOOK_STYLE=dict(STYLE,font='tiktok',outline=4,shadow=0,wrap_width=118)
 import frame_config
 EXPORT_FOLDER=frame_config.EXPORT_FOLDER
 
-EXPORT_NAME=re.compile(r'(?:[^/]+ - )?([0-9a-f]{32}|[0-9a-f]{64})-r(\d+)-(\d+)\.mp4')
+EXPORT_NAME=re.compile(r'(?:[^/]+ - )?([0-9a-f]{32}|[0-9a-f]{64})-r(\d+)-(\d+)\.(?:mp4|jpg)')
 
 REFRAME_RATIOS={'9:16':(9,16),'3:4':(3,4),'4:5':(4,5),'1:1':(1,1),'16:9':(16,9),'4:3':(4,3),'5:4':(5,4)}
 
@@ -61,6 +62,18 @@ def film_bars_filter(draft, height):
     size=round(height*draft.get('film_bars',0)/100)
     return f'drawbox=x=0:y=0:w=iw:h={size}:color=black:t=fill,drawbox=x=0:y=ih-{size}:w=iw:h={size}:color=black:t=fill,' if size else ''
 
+SOLARIZE_MODES=('off','solar','solar_bw','negative','negative_bw')
+# Solarize (SOLAR//NEG): a soft gate from 0.35 to 0.65 folds bright values back down; negative is 1-x.
+SOLAR_CURVE="st(0,clip((val/255-0.35)/0.3,0,1));val+(255-2*val)*ld(0)*ld(0)*(3-2*ld(0))"
+
+def solarize_filter(draft):
+    """Whole-frame solarize or negative, applied to the footage before film bars and captions so hook text stays clean."""
+    mode=draft.get('solarize','off')
+    if mode=='off':return ''
+    curve=SOLAR_CURVE if mode.startswith('solar') else '255-val'
+    mono='hue=s=0,' if mode.endswith('_bw') else ''
+    return f"{mono}lutrgb=r='{curve}':g='{curve}':b='{curve}',"
+
 def mirror_filter(draft):
     """Flip the picture left-to-right; applied before film bars and captions so text stays readable."""
     return 'hflip,' if draft.get('mirror') else ''
@@ -73,16 +86,18 @@ def validate_style(style):
     if any(not isinstance(style[k],bool) for k in ('bold','italic','glow','soften','echo','invert','background')):raise ValueError('Invalid text emphasis.')
     return copy.deepcopy(style)
 
-LOOK_KEYS=('hook_style','lyric_style','hook_size','hook_position','lyrics','lyric_size','lyric_position','transition','reframe','fit','format','film_bars','mirror','stretch')
+LOOK_KEYS=('hook_style','lyric_style','hook_size','hook_position','lyrics','lyric_size','lyric_position','transition','reframe','fit','format','film_bars','mirror','stretch','clip_audio','solarize')
 
-LOOK_DEFAULTS={'hook_style':HOOK_STYLE,'lyric_style':dict(STYLE,font='tiktok'),'hook_size':60,'hook_position':'middle','lyrics':False,'lyric_size':46,'lyric_position':'lower','transition':'cut','reframe':'original','fit':'fit','format':'portrait','film_bars':0,'mirror':False,'stretch':False}
+LOOK_DEFAULTS={'hook_style':HOOK_STYLE,'lyric_style':dict(STYLE,font='tiktok'),'hook_size':60,'hook_position':'middle','lyrics':False,'lyric_size':46,'lyric_position':'lower','transition':'cut','reframe':'original','fit':'fit','format':'portrait','film_bars':0,'mirror':False,'stretch':False,'clip_audio':0,'solarize':'off'}
 
 def check_look(draft):
     """The look checks shared by draft saves and recipes."""
     if draft.get('reframe','original') not in {'original','stretch',*REFRAME_RATIOS}:raise ValueError('Invalid footage crop.')
     if draft.get('transition','cut') not in ('cut','cross','flash'):raise ValueError('Invalid transition.')
     numeric(draft.get('film_bars',0),0,35,'film bars')
+    numeric(draft.get('clip_audio',0),0,100,'clip audio')
     if not isinstance(draft.get('mirror',False),bool):raise ValueError('Invalid mirror setting.')
+    if not isinstance(draft.get('solarize','off'),str) or draft.get('solarize','off') not in SOLARIZE_MODES:raise ValueError('Invalid solarize setting.')
     if not isinstance(draft.get('stretch',False),bool):raise ValueError('Invalid stretch setting.')
     validate_style(draft['hook_style']);validate_style(draft['lyric_style']);numeric(draft['lyric_size'],18,100,'lyric size')
     if draft['lyric_position'] not in ('upper','middle','lower','hidden'):raise ValueError('Invalid lyric position.')
@@ -121,9 +136,12 @@ def validate_sequence(items,assets,frames,photo_assets=()):
         if isinstance(speed,bool) or not isinstance(speed,(int,float)) or not (speed==2 or MIN_SLOW<=speed<=1):
             raise ValueError('Choose 1× or 2× clip speed.')
         span=count/30*speed
-        if start+span>asset['duration']+.0001:
+        loop=item.get('loop') is True
+        # A looping GIF cut repeats the whole clip on its own timing, so it may run longer than the clip.
+        if loop and (start!=0 or speed!=1):raise ValueError('A looping GIF cut starts at 0 and plays at 1×.')
+        if not loop and start+span>asset['duration']+.0001:
             raise ValueError(f'{speed:g}× needs {span:.3f}s of source footage. Only {asset["duration"]-start:.3f}s remains. Move the in point or choose another clip.')
-        result.append({'clip_id':asset['id'],'in':start,'frames':int(count),'at':at,'speed':int(speed) if speed==int(speed) else speed})
+        result.append({'clip_id':asset['id'],'in':start,'frames':int(count),'at':at,'speed':int(speed) if speed==int(speed) else speed,**({'loop':True} if loop else {})})
         at+=int(count)
     if at!=frames:raise ValueError(f'Cuts cover {at/30:.2f}s; audio requires {frames/30:.2f}s. Adjust cut lengths to cover the whole section.')
     return result
@@ -207,16 +225,23 @@ class Store:
         for cut in result['sequence']:
             if cut.get('type','clip')=='clip':cut.setdefault('speed',1)
         return result
+    def created(self,draft):
+        """When the draft was made: saved since this field existed, otherwise its folder's creation time."""
+        if isinstance(draft.get('created'),(int,float)):return draft['created']
+        try:return os.stat(self.folder(draft['id'])).st_birthtime
+        except (OSError,AttributeError,ValueError):return draft.get('updated')
     def all(self):return sorted([read(p) for p in self.root.glob('*/draft.json')],key=lambda d:d['updated'],reverse=True)
     def create(self,data):
-        data=copy.deepcopy(data);data.update(id=uuid.uuid4().hex,revision=1,updated=time.time())
+        data=copy.deepcopy(data);now=time.time();data.update(id=uuid.uuid4().hex,revision=1,created=now,updated=now)
         data.setdefault('hook_style',dict(HOOK_STYLE));data.setdefault('lyric_style',dict(STYLE,font='tiktok'));data.setdefault('lyric_size',46);data.setdefault('lyric_position','lower');data.setdefault('format','portrait');data.setdefault('reframe','original');data.setdefault('fit','fit');data.setdefault('hook','');data.setdefault('hook_size',60);data.setdefault('hook_position','middle');data.setdefault('hook_end',data['frames']/30);data.setdefault('lyrics',False)
         data.setdefault('transition','cut')
         data.setdefault('photo_assets',[]);data.setdefault('photo_sets',[])
-        data['sequence']=validate_sequence(data['sequence'],data['assets'],data['frames'],data['photo_assets'])
+        if data.get('mode')=='image':
+            import single_shot;single_shot.check_image(data)
+        else:data['sequence']=validate_sequence(data['sequence'],data['assets'],data['frames'],data['photo_assets'])
         folder=self.folder(data['id']);folder.mkdir();clipper.save(folder/'draft.json',data);return data
     def update(self,key,revision,changes,assets=None,track_reroll=False,photo_assets=None):
-        allowed={'title','sequence','hook','hook_size','hook_position','hook_end','lyrics','format','fit','hook_style','lyric_style','lyric_size','lyric_position','reframe','transition','film_bars','mirror','stretch'}
+        allowed={'title','sequence','hook','hook_size','hook_position','hook_end','lyrics','format','fit','hook_style','lyric_style','lyric_size','lyric_position','reframe','transition','film_bars','mirror','stretch','clip_audio','image_fit','solarize'}
         if not isinstance(changes,dict) or set(changes)-allowed:raise ValueError('Unsupported draft edit.')
         with self.locked():
             draft=self.detail(key)
@@ -231,7 +256,10 @@ class Store:
             if not isinstance(draft['title'],str) or not 1<=len(draft['title'].strip())<=160:raise ValueError('Give the draft a title (1–160 characters).')
             if not isinstance(draft['hook'],str) or len(draft['hook'])>500:raise ValueError('Hook must be at most 500 characters.')
             check_look(draft);numeric(draft['hook_end'],0,draft['frames']/30,'hook end')
-            draft['sequence']=validate_sequence(draft['sequence'],draft['assets'],draft['frames'],draft['photo_assets'])
+            if draft.get('mode')=='image':
+                import single_shot;single_shot.check_image(draft)
+            elif 'image_fit' in changes:raise ValueError('Unsupported draft edit.')
+            else:draft['sequence']=validate_sequence(draft['sequence'],draft['assets'],draft['frames'],draft['photo_assets'])
             draft.update(revision=revision+1,updated=time.time());clipper.save(self.folder(key)/'draft.json',draft);return draft
     def move(self,key,aesthetic):
         aesthetic=aesthetic.strip() if isinstance(aesthetic,str) else ''
@@ -293,7 +321,7 @@ class Store:
         for destination in self.export_folders():
             if destination.is_symlink():
                 continue
-            for path in destination.glob('*.mp4'):
+            for path in [*destination.glob('*.mp4'),*destination.glob('*.jpg')]:
                 match=EXPORT_NAME.fullmatch(path.name)
                 if not match or path.name in seen or path.is_symlink() or not path.is_file():
                     continue
@@ -367,14 +395,22 @@ def song_snapshot(studio,song_id,section_id=None,start=None,end=None):
     return snapshot
 
 
-def run_pool(studio,ids,photo_ids):
-    """Inspect the chosen clips and photos once; every draft of a run shares this pool and its usage counts."""
+def run_pool(studio,ids,photo_ids,kind=None):
+    """Inspect the chosen clips and photos once; every draft of a run shares this pool and its usage counts.
+
+    kind='gif' keeps only GIF clips (GIFTok); otherwise GIF clips are left out so normal batches never pick them."""
     if not isinstance(ids,list) or not ids or any(not isinstance(key,str) for key in ids) or len(set(ids))!=len(ids):
         raise ValueError('Choose unique saved clips.')
     rows=studio.bank(include_paths=True) if hasattr(studio,'bank_clip') and hasattr(studio,'exported_clips') else studio.bank()
     bank={c['id']:c for c in rows}
     if any(key not in bank for key in ids):
         raise ValueError('A selected clip is no longer in the bank. Refresh clips.')
+    if kind=='gif':
+        ids=[key for key in ids if bank[key].get('kind')=='gif']
+        if not ids:raise ValueError('Choose GIF clips for a GIFTok.')
+    else:
+        ids=[key for key in ids if bank[key].get('kind','clip')!='gif'] or ids
+        if all(bank[key].get('kind')=='gif' for key in ids):raise ValueError('Only GIF clips were chosen. Use GIFTok for those.')
     overflow=len(ids)>DRAFT_POOL_LIMIT
     if overflow:
         ids=sample_draft_pool(ids,bank)
@@ -388,7 +424,7 @@ def run_pool(studio,ids,photo_ids):
     return {'assets':assets,'overflow':overflow,'photo_assets':photo_assets,'photo_skipped':photo_skipped,'usage':Counter(),'photo_usage':Counter()}
 
 
-def build_variant(studio,pool,snapshot,*,hook,title,aesthetic,use_beats,interval,reuse,look=None):
+def build_variant(studio,pool,snapshot,*,hook,title,aesthetic,use_beats,interval,reuse,look=None,recipe_id=None):
     """Build and save one draft from a run pool, balancing clip and photo use across the run."""
     frames=round(snapshot['duration']*30)
     grid=snapshot.get('beat_grid')
@@ -407,6 +443,7 @@ def build_variant(studio,pool,snapshot,*,hook,title,aesthetic,use_beats,interval
     cuts=build_sequence(order,frames,times,reuse,pool['overflow'],extra.get('photo_assets',()),sets,bpm,beat_times(snapshot) if bpm else None)
     usage.update(c['clip_id'] for c in cuts if 'clip_id' in c)
     variant={**(validate_look(look) if look is not None else {}),'title':title,'aesthetic':aesthetic,'audio':snapshot,'frames':frames,'assets':assets,'sequence':cuts,'cut_times':times,'reuse':reuse,'hook':hook,**extra}
+    if recipe_id is not None:variant['recipe_id']=recipe_id
     return studio.assembly_store.create(variant)
 
 
@@ -463,7 +500,7 @@ def stretch_look(look,aspect=None):
     return validate_look({**look,'stretch':True,'format':'portrait'})
 
 
-def build_stretchtok(studio,pool,snapshot,*,hook,title,aesthetic,short_clip,look=None,aspect=None,clip_id=None,start=None,rng=random):
+def build_stretchtok(studio,pool,snapshot,*,hook,title,aesthetic,short_clip,look=None,aspect=None,clip_id=None,start=None,rng=random,recipe_id=None):
     """One StretchTok draft: one clip (the given one, else the run's least-used), one take, no beat cuts."""
     assets,usage=pool['assets'],pool['usage'];need=round(snapshot['duration']*30)/30
     if clip_id is not None:
@@ -480,10 +517,23 @@ def build_stretchtok(studio,pool,snapshot,*,hook,title,aesthetic,short_clip,look
     variant={**stretch_look(look,aspect),'title':title,'aesthetic':aesthetic,'audio':audio,'frames':frames,'assets':[asset],
              'sequence':cuts,'original_sequence':copy.deepcopy(cuts),'cut_times':[],'reuse':True,'hook':hook,
              'mode':'stretchtok','short_clip':short_clip}
+    if recipe_id is not None:variant['recipe_id']=recipe_id
     return studio.assembly_store.create(variant)
 
 
 def create_draft(studio,data,batch=False):
+    if data.get('mode')=='image':
+        import single_shot
+        category=str(data.get('aesthetic') or 'Uncategorized').strip()[:80] or 'Uncategorized'
+        if batch:
+            count=data.get('count',1)
+            if type(count) is not int or not 1<=count<=10:raise ValueError('Choose 1–10 drafts.')
+            hooks=data.get('hooks',[]) if count>1 else [data.get('hook','')]
+            if not isinstance(hooks,list) or len(hooks)!=count:raise ValueError('Choose enough distinct hooks for the batch.')
+        else:hooks=[data.get('hook','')]
+        photos=[data['photo_id']] if data.get('photo_id') else data.get('photos')
+        drafts=single_shot.build_image_drafts(studio,photos,hooks,title=str(data.get('title') or f'{category} · image')[:150],aesthetic=category,image_fit=data.get('image_fit','blur'))
+        return drafts if batch else drafts[0]
     snapshot=song_snapshot(studio,data['song_id'],data.get('section_id'),data.get('start'),data.get('end'))
     count=data.get('count',1) if batch else 1
     if type(count) is not int or not 1<=count<=10:raise ValueError('Choose 1–10 drafts.')
@@ -491,6 +541,12 @@ def create_draft(studio,data,batch=False):
     if not isinstance(hooks,list) or len(hooks)!=count or any(not isinstance(h,str) or len(h)>500 or (count>1 and not h.strip()) for h in hooks) or (count>1 and len({h.strip().casefold() for h in hooks})!=count):raise ValueError('Choose enough distinct hooks for the batch.')
     category=str(data.get('aesthetic') or 'Uncategorized').strip()[:80] or 'Uncategorized'
     title=str(data.get('title') or f"{category} · {snapshot['song_title']}")[:150]
+    if data.get('mode')=='giftok':
+        import single_shot
+        clip_id=data.get('clip_id')
+        pool=run_pool(studio,[clip_id] if clip_id else data.get('clips',[]),[],kind='gif')
+        drafts=single_shot.build_giftok_drafts(studio,pool,snapshot,hooks,title=title,aesthetic=category,aspect=data.get('aspect','9:16'),clip_id=clip_id)
+        return drafts if batch else drafts[0]
     if data.get('mode','montage')=='stretchtok':
         clip_id=data.get('clip_id')
         pool=run_pool(studio,[clip_id] if clip_id else data.get('clips',[]),[])
@@ -499,7 +555,7 @@ def create_draft(studio,data,batch=False):
                                  short_clip=data.get('short_clip','trim'),aspect=data.get('aspect','9:16'),clip_id=clip_id,
                                  start=start) for i,hook in enumerate(hooks,1)]
         return drafts if batch else drafts[0]
-    if data.get('mode','montage')!='montage':raise ValueError('Choose montage or StretchTok.')
+    if data.get('mode','montage')!='montage':raise ValueError('Choose montage, StretchTok, GIFTok or image.')
     pool=run_pool(studio,data.get('clips',[]),data.get('photos') or [])
     drafts=[build_variant(studio,pool,snapshot,hook=hook,title=title+(f' · {i:02}' if count>1 else ''),aesthetic=category,use_beats=data.get('use_beats',True),interval=data.get('interval',2),reuse=data.get('reuse') is True) for i,hook in enumerate(hooks,1)]
     return drafts if batch else drafts[0]
@@ -532,20 +588,89 @@ def replace_clip(studio,data):
     return store.update(draft['id'],data['revision'],{'sequence':cuts},assets=assets)
 
 
-def reroll(draft,indices):
+NEW_TAKE_SHIFT=2  # a new section of the same clip starts at least this many seconds from the current one
+
+
+def new_section(asset,cut,rng=random):
+    """A different start in the same clip for the same length, or None when the clip has no room for one."""
+    span=cut['frames']/30*cut.get('speed',1);room=asset['duration']-span;current=cut.get('in',0)
+    if room<NEW_TAKE_SHIFT-.0001:return None
+    ranges=[(lo,hi) for lo,hi in ((0,current-NEW_TAKE_SHIFT),(current+NEW_TAKE_SHIFT,room)) if hi>=lo-1e-9]
+    if not ranges:return None
+    pick=rng.uniform(0,sum(hi-lo for lo,hi in ranges))
+    for lo,hi in ranges:
+        if pick<=hi-lo:return round(max(0,min(room,lo+pick)),3)
+        pick-=hi-lo
+    return round(ranges[-1][1],3)
+
+
+def reroll(draft,indices,rng=random):
+    return reroll_with_assets(draft,indices,rng=rng)[0]
+
+
+def reroll_with_assets(draft,indices,extra=(),snapshot=None,rng=random):
+    """New takes for the selected cuts. In order: another clip already in the draft or (via `snapshot`) one from
+    the draft's bank or collection (`extra`, rows with id and duration), unseen clips first; then a new section
+    of the same clip; only then an error. Returns (sequence, assets)."""
     if not isinstance(indices,list) or not indices or any(isinstance(i,bool) or not isinstance(i,int) or not 0<=i<len(draft['sequence']) for i in indices):raise ValueError('Select at least one timeline cut.')
     cuts=copy.deepcopy(draft['sequence']);photo_indices={i for i in indices if cuts[i].get('type','clip')!='clip'};indices=set(indices)-photo_indices
+    assets=copy.deepcopy(draft['assets']);known={a['id'] for a in assets}
     original={c['clip_id'] for c in cuts if 'clip_id' in c};used={c['clip_id'] for i,c in enumerate(cuts) if i not in indices and 'clip_id' in c}
-    pool=draft['assets'][:];random.shuffle(pool);history=draft.get('clip_history',{});pool.sort(key=lambda a:(a['id'] in original,history.get(a['id'],0)))
+    pool=assets[:]+[dict(row,_bank=True) for row in extra if row.get('id') not in known and isinstance(row.get('duration'),(int,float))]
+    rng.shuffle(pool);history=draft.get('clip_history',{})
+    rank=lambda a:(a['id'] in used,a['id'] in original,history.get(a['id'],0))
+    rejected=set()
     for index in sorted(indices,key=lambda i:(-cuts[i]['frames']*cuts[i].get('speed',1),i)):
-        cut=cuts[index]
-        asset=next((a for a in sorted(pool,key=lambda a:a['id'] in used) if a['id']!=cut['clip_id'] and (draft.get('reuse') or a['id'] not in used) and a['duration']+.0001>=cut['frames']/30*cut.get('speed',1)),None)
-        if asset is None:raise ValueError('No different eligible clips remain in this pool. Select fewer cuts or add clips from another bank.')
-        cut.update(clip_id=asset['id'],**{'in':0});used.add(asset['id'])
+        cut=cuts[index];span=cut['frames']/30*cut.get('speed',1);asset=None
+        for candidate in sorted(pool,key=rank):
+            if candidate['id']==cut['clip_id'] or candidate['id'] in rejected or (not draft.get('reuse') and candidate['id'] in used):continue
+            if candidate['duration']+.0001<span:continue
+            if candidate.get('_bank'):
+                if snapshot is None:continue
+                try:real=snapshot(candidate['id'])
+                except (ValueError,OSError):rejected.add(candidate['id']);continue
+                if real['duration']+.0001<span:rejected.add(candidate['id']);continue
+                pool=[real if p['id']==real['id'] else p for p in pool];assets.append(real);candidate=real
+            asset=candidate;break
+        if asset is not None:
+            start=stretch_start(asset,span,rng) if draft.get('mode')=='stretchtok' else 0
+            cut.update(clip_id=asset['id'],**{'in':start});used.add(asset['id']);continue
+        current=next((a for a in assets if a['id']==cut['clip_id']),None)
+        start=new_section(current,cut,rng) if current else None
+        if start is None:
+            name=(current or {}).get('title') or 'this clip'
+            raise ValueError(f'No other take fits: “{name}” has no room for a different {span:.1f}s section and nothing else in its pool is long enough. Add longer clips to its collection or shorten the cut.')
+        cut['in']=start;used.add(cut['clip_id'])
     photo_ids=[p['id'] for p in draft.get('photo_assets',[])]
     for index in sorted(photo_indices):
-        cuts[index]['photos']=photo_moments.reroll_photos(cuts[index],draft.get('photo_sets') or [],photo_ids,random)
-    return validate_sequence(cuts,draft['assets'],draft['frames'],draft.get('photo_assets',[]))
+        cuts[index]['photos']=photo_moments.reroll_photos(cuts[index],draft.get('photo_sets') or [],photo_ids,rng)
+    return validate_sequence(cuts,assets,draft['frames'],draft.get('photo_assets',[])),assets
+
+
+def reroll_pool(studio,draft):
+    """Bank rows a New take may pull in: the recipe's banks and collections, else the draft's own source videos."""
+    bank=studio.bank();rows=[]
+    if draft.get('recipe_id'):
+        import recipes
+        try:recipe=studio.recipe_store.get(draft['recipe_id'])
+        except (ValueError,KeyError):recipe=None
+        if recipe:
+            ids,_=recipes.resolve_clip_ids(recipe,bank,studio.collections());chosen=set(ids)
+            rows=[r for r in bank if r['id'] in chosen]
+    if not rows:
+        sources={a.get('source_id') for a in draft['assets'] if a.get('source_id')}
+        rows=[r for r in bank if r.get('source_id') in sources]
+    kind=draft.get('mode')
+    rows=[r for r in rows if (r.get('kind')=='gif')==(kind=='giftok')]
+    return [{'id':r['id'],'duration':r['duration']} for r in rows],{r['id']:r for r in bank}
+
+
+def reroll_draft(studio,data,rng=random):
+    store=studio.assembly_store;draft=store.detail(data['id'])
+    if draft['revision']!=data.get('revision'):raise ValueError('Draft changed in another window. Your edits are kept here; reopen the draft before retrying.')
+    extra,bank=reroll_pool(studio,draft) if any(draft['sequence'][i].get('type','clip')=='clip' for i in (data.get('indices') or []) if isinstance(i,int) and 0<=i<len(draft['sequence'])) else ([],{})
+    sequence,assets=reroll_with_assets(draft,data.get('indices'),extra=extra,snapshot=lambda key:asset_snapshot(studio,key,bank),rng=rng)
+    return store.update(draft['id'],data['revision'],{'sequence':sequence},assets=assets,track_reroll=True)
 
 
 def convert(draft,index,to,rng=random):

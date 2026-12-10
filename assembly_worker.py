@@ -1,5 +1,6 @@
 """One cancellable render, serialized with clipping and audio processing."""
 from processing_slot import processing_slot
+import re
 import json
 import math
 import os
@@ -11,7 +12,7 @@ import sys
 import tempfile
 import time
 import clipper
-from assembly import Store, validate_sequence, STYLE, reframe_filter, film_bars_filter, mirror_filter, photo_box, EXPORT_FOLDER
+from assembly import Store, validate_sequence, STYLE, reframe_filter, film_bars_filter, mirror_filter, solarize_filter, photo_box, EXPORT_FOLDER
 from audio_library import read
 import phone_handoff
 import photo_moments
@@ -174,14 +175,15 @@ def untagged_as_hd(path):
 
 
 def segment_encode_args(full):
-    return ['-c:v','libx264','-threads','2','-preset','veryfast','-crf','22' if full else '26','-pix_fmt','yuv420p',*COLOR_TAGS]
+    return ['-c:v','libx264','-threads','0','-preset','veryfast','-crf','22' if full else '26','-pix_fmt','yuv420p',*COLOR_TAGS]
 
 
-def final_encode_args(full):
-    """Video, audio and container settings for the last pass. Previews stay fast; exports use the standard profile."""
+def final_encode_args(full,review=False):
+    """Video, audio and container settings for the last pass. Previews stay fast; exports use the standard profile.
+    Review renders (the Review feed) are full size and fast, at a quality where burned-in text stays sharp."""
     video=(['-profile:v','high','-level:v','4.1','-preset','medium','-crf','18','-maxrate','12M','-bufsize','24M',
-            '-g','30','-keyint_min','30','-sc_threshold','0'] if full else ['-preset','veryfast','-crf','26'])
-    return ['-r','30','-fps_mode','cfr','-c:v','libx264','-threads','2',*video,'-pix_fmt','yuv420p',*COLOR_TAGS,
+            '-g','30','-keyint_min','30','-sc_threshold','0'] if full else ['-preset','veryfast','-crf','20' if review else '26'])
+    return ['-r','30','-fps_mode','cfr','-c:v','libx264','-threads','0',*video,'-pix_fmt','yuv420p',*COLOR_TAGS,
             '-c:a','aac','-profile:a','aac_low','-b:a','320k' if full else '192k','-ar','48000','-ac','2',
             '-metadata:s:v:0','handler_name=VideoHandler','-metadata:s:a:0','handler_name=SoundHandler','-movflags','+faststart']
 
@@ -196,6 +198,44 @@ def caption_filter(inverted):
         '[mask]drawbox=color=black:t=fill,ass=invert.ass:fontsdir=fonts[letters];'
         '[styled][negated][letters]maskedmerge,format=yuv420p'
     )
+
+
+MAX_CLIP_BOOST=24
+
+
+def mean_volume(path,start=0,duration=None):
+    """Average level in dB of an audio file or section, or None when there is nothing audible to measure."""
+    span=['-t',str(duration)] if duration else []
+    result=subprocess.run(['ffmpeg','-hide_banner','-nostdin','-ss',str(start),*span,'-i',str(path),'-vn','-af','aformat=channel_layouts=stereo,volumedetect','-f','null','-'],capture_output=True,text=True)
+    match=re.search(r'mean_volume: (-?[\d.]+) dB',result.stderr)
+    return float(match[1]) if match and float(match[1])>-75 else None
+
+
+def clip_audio_gain(level,song,clips):
+    """dB to add so clip audio at 100 is as loud as the song, less below that. Near-silent clips are never boosted far into noise."""
+    if not level or song is None or clips is None:return None
+    return min(MAX_CLIP_BOOST,song-clips+20*math.log10(level/100))
+
+
+def clip_audio_args(path,cut,has_audio):
+    """ffmpeg arguments for one block's own sound: exactly the block's length, 48 kHz stereo, silent when there is none."""
+    seconds=cut['frames']/30
+    if not has_audio:
+        return ['-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-t',seconds]
+    speed=cut.get('speed',1);fade=min(.01,seconds/4)
+    chain=(f'asetpts=PTS-STARTPTS,atempo={speed},' if speed!=1 else 'asetpts=PTS-STARTPTS,')
+    # Short fades keep hard cuts between clips from clicking.
+    chain+=f'aresample=48000,apad,atrim=duration={seconds},afade=t=in:d={fade},afade=t=out:st={seconds-fade}:d={fade}'
+    return ['-ss',cut['in'],'-i',path,'-vn','-map','0:a:0','-af',chain,'-t',seconds]
+
+
+def audio_args(draft,source,song_chain,duration,clips=None,gain=None):
+    """Inputs and audio options for the last pass: the song alone, or the song with clip audio mixed under it."""
+    inputs=['-ss',draft['audio']['section']['start'],'-i',source]
+    if clips is None or gain is None:return inputs,['-map','0:v:0','-map','1:a:0','-af',song_chain]
+    graph=(f'[1:a:0]{song_chain},aresample=48000,aformat=channel_layouts=stereo[song];[2:a:0]volume={gain:.2f}dB,aformat=channel_layouts=stereo[clips];'
+           f'[song][clips]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.98:level=disabled:latency=1,atrim=duration={duration}[mix]')
+    return inputs+['-i',clips],['-filter_complex',graph,'-map','0:v:0','-map','[mix]']
 
 
 def run(root,key):
@@ -229,6 +269,9 @@ def run(root,key):
     partial=None
     try:
         with processing_slot(Path(root).parent/'.clipping-worker.lock', priority='export' if job['kind'] in ('export','phone') else 'audio', check=check):
+            if draft.get('mode')=='image':
+                import single_shot
+                single_shot.run_image_job(store,key,job,draft,update,check,PhotoStore(Path(root).parent/'photos'),EXPORT_FOLDER);return
             update(phase='running',stage='Checking source files',done=0,total=0)
             validate_sequence(draft['sequence'],draft['assets'],draft['frames'],draft.get('photo_assets',[]))
             photos=PhotoStore(Path(root).parent/'photos')
@@ -238,8 +281,8 @@ def run(root,key):
                 for key in dict.fromkeys(p for cut in draft['sequence'] for p in cut.get('photos',[])):photos.snapshot(key)
             source=verify(draft['audio']['source']);assets={a['id']:a for a in draft['assets']}
             verify_media()
-            full=job['kind'] in ('export','phone');width,height=(1080,1920)
-            target=(width,height) if full else (width//3,height//3)
+            full=job['kind'] in ('export','phone');review=job['kind']=='review';width,height=(1080,1920)
+            target=(width,height) if full or review else (width//3,height//3)
             duration=draft['frames']/30;total=duration*2
             with tempfile.TemporaryDirectory(prefix='render-',dir=folder) as tmp:
                 workspace=Path(tmp);files=[];done=0
@@ -249,7 +292,7 @@ def run(root,key):
                     check();segment=workspace/f'{index:04}.mp4';files.append(segment)
                     if cut.get('type','clip')!='clip':
                         images=[photos.image(key,'render') for key in cut['photos']]
-                        ffmpeg([*photo_moments.segment_args(cut,images,*photo_box(draft,*target),canvas=target),'-an','-frames:v',cut['frames'],*segment_encode_args(full),segment],f'Preparing photo {cut["type"]} {index+1} of {len(draft["sequence"])}',done,total,workspace)
+                        ffmpeg([*photo_moments.segment_args(cut,images,*photo_box(draft,*target),canvas=target),'-an','-frames:v',cut['frames'],*segment_encode_args(full or review),segment],f'Preparing photo {cut["type"]} {index+1} of {len(draft["sequence"])}',done,total,workspace)
                         actual=clipper.probe(segment)
                         if int(next(s for s in actual['streams'] if s['codec_type']=='video')['nb_frames'])!=cut['frames']:raise ValueError('A photo block rendered the wrong length. Retry the render.')
                         done+=cut['frames']/30;continue
@@ -259,7 +302,8 @@ def run(root,key):
                     speed=cut.get('speed',1)
                     # A final frame may straddle a fractional source in-point after seek.
                     timing=f'setpts=(PTS-STARTPTS)/{speed},fps=30:round=up,tpad=stop_mode=clone:stop=1'
-                    inputs=['-ss',cut['in'],'-i',path]
+                    # A looping GIF cut replays the whole clip with its own frame timing (no drift per loop).
+                    inputs=['-stream_loop','-1','-i',path] if cut.get('loop') else ['-ss',cut['in'],'-i',path]
                     picture=f'{untagged_as_hd(path)}{timing},{framing},setsar=1,{TO_HD}'
                     filters=['-vf',picture]
                     # Dissolves only join two clips; photo-block boundaries are hard cuts.
@@ -273,7 +317,7 @@ def run(root,key):
                             f'[0:v]{picture},format=yuva420p,fade=in:s=0:n={fade_frames}:alpha=1[incoming];'
                             f'[1:v]trim=start_frame={previous_frames-1},loop=loop=-1:size=1:start=0,setpts=N/(30*TB)[outgoing];'
                             f'[outgoing][incoming]overlay=shortest=1,{TO_HD}']
-                    ffmpeg([*inputs,'-an',*filters,'-frames:v',cut['frames'],*segment_encode_args(full),segment],f'Preparing clip {index+1} of {len(draft["sequence"])}',done,total,workspace)
+                    ffmpeg([*inputs,'-an',*filters,'-frames:v',cut['frames'],*segment_encode_args(full or review),segment],f'Preparing clip {index+1} of {len(draft["sequence"])}',done,total,workspace)
                     actual=clipper.probe(segment);count=int(next(s for s in actual['streams'] if s['codec_type']=='video')['nb_frames'])
                     if count!=cut['frames']:raise ValueError('A source ended early at the selected speed. Move its in point earlier, shorten the cut, or choose a longer clip.')
                     done+=cut['frames']/30
@@ -282,14 +326,28 @@ def run(root,key):
                 inverted=any(draft.get(field,{}).get('invert') for field in ('hook_style','lyric_style'))
                 if inverted:
                     (workspace/'invert.ass').write_text(captions(draft,width,height,matte=True))
-                destination=folder/'preview.mp4'
+                level=draft.get('clip_audio',0);sound=gain=None
+                if level and any('clip_id' in cut for cut in draft['sequence']):
+                    sound=workspace/'clips.wav';tracks=[]
+                    for index,cut in enumerate(draft['sequence']):
+                        path=assets[cut['clip_id']]['source']['path'] if cut.get('type','clip')=='clip' else None
+                        has_audio=path is not None and any(s['codec_type']=='audio' for s in clipper.probe(path)['streams'])
+                        track=workspace/f'{index:04}.wav';tracks.append(track)
+                        ffmpeg([*clip_audio_args(path,cut,has_audio),'-ar','48000','-ac','2','-c:a','pcm_s16le',track],f'Preparing clip audio {index+1} of {len(draft["sequence"])}',duration,total,workspace)
+                    (workspace/'sounds.txt').write_text(''.join(f"file '{p.name}'\n" for p in tracks))
+                    ffmpeg(['-f','concat','-safe','1','-i','sounds.txt','-c','copy',sound],'Joining clip audio',duration,total,workspace)
+                    update(phase='running',stage='Balancing clip audio with the song')
+                    gain=clip_audio_gain(level,mean_volume(source,draft['audio']['section']['start'],duration),mean_volume(sound))
+                destination=folder/('review.mp4' if review else 'preview.mp4')
                 if full:
                     title = clipper.slug(draft.get('title', 'Frame video')).replace('_', ' ')
                     destination=EXPORT_FOLDER/f'{title} - {key}-r{draft["revision"]}-{int(time.time())}.mp4'
                 if phone:
                     destination=phone_handoff.OUTBOX/f'{title} - no hook - r{draft["revision"]}-{int(time.time())}.mp4'
                 partial=workspace/'finished.mp4'
-                ffmpeg(['-f','concat','-safe','1','-i','segments.txt','-ss',draft['audio']['section']['start'],'-i',source,'-map','0:v:0','-map','1:a:0','-vf',mirror_filter(draft)+film_bars_filter(draft,target[1])+caption_filter(inverted)+','+TO_HD,'-af',f'atrim=duration={min(duration,draft["audio"]["duration"])},apad,atrim=duration={duration},asetpts=PTS-STARTPTS','-t',duration,'-frames:v',draft['frames'],*final_encode_args(full),partial],'Adding audio and text',duration,total,workspace)
+                song_chain=f'atrim=duration={min(duration,draft["audio"]["duration"])},apad,atrim=duration={duration},asetpts=PTS-STARTPTS'
+                audio_inputs,audio_options=audio_args(draft,source,song_chain,duration,sound,gain)
+                ffmpeg(['-f','concat','-safe','1','-i','segments.txt',*audio_inputs,*audio_options,'-vf',solarize_filter(draft)+mirror_filter(draft)+film_bars_filter(draft,target[1])+caption_filter(inverted)+','+TO_HD,'-t',duration,'-frames:v',draft['frames'],*final_encode_args(full,review),partial],'Adding audio and text',duration,total,workspace)
                 check();verify(draft['audio']['source'])
                 verify_media()
                 if phone:
@@ -326,14 +384,14 @@ def run(root,key):
                 manifest={'revision':draft['revision'],'file':str(destination),'created':time.time(),'duration':duration}
                 if full and draft['audio'].get('tiktok_sound_url'):
                     manifest['tiktok_sound_url'] = draft['audio']['tiktok_sound_url']
-                with store.locked():clipper.save(folder/('export.json' if full else 'preview.json'),manifest)
+                with store.locked():clipper.save(folder/('export.json' if full else 'review.json' if review else 'preview.json'),manifest)
                 if full:
                     from schedule import Calendar
                     try:
                         Calendar(store).remember(destination.name, draft)
                     except (ValueError, OSError) as error:
                         print(f'Schedule metadata could not be saved: {error}', file=sys.stderr)
-                update(phase='complete',stage='Export ready' if full else 'Preview ready',done=total,total=total,message=f'Saved in {destination.parent}.' if full else 'Saved locally.',finished_at=time.time())
+                update(phase='complete',stage='Export ready' if full else 'Review render ready' if review else 'Preview ready',done=total,total=total,message=f'Saved in {destination.parent}.' if full else 'Saved locally.',finished_at=time.time())
     except InterruptedError as error:update(phase='cancelled',stage='Cancelled',message=str(error),finished_at=time.time())
     except Exception as error:update(phase='error',stage='Could not render',message=str(error),finished_at=time.time())
 

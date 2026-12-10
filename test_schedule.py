@@ -85,6 +85,18 @@ class ScheduleTests(unittest.TestCase):
         _, payload = self.calendar.phone_payload(second)
         self.assertEqual((payload['caption'], payload['slot'], payload['hook']), ('phone caption', None, 'edited hook'))
 
+    def test_context_caption_on_jpg_export(self):
+        key = f'{9:032x}'
+        name = f'Kid - {key}-r1-500.jpg'
+        (self.exports.root / name).touch()
+        self.exports.items.append({'name': name, 'title': 'Kid', 'created': 500})
+        self.exports.detail = lambda draft: {'hook': 'kid hook', 'mode': 'image'} if draft == key else {'hook': 'h', 'audio': {}}
+        self.calendar.context(name, {'caption': 'c #fyp'})
+        _, payload = self.calendar.phone_payload(name)
+        self.assertEqual((payload['caption'], payload['kind'], payload['hook']), ('c #fyp', 'image', 'kid hook'))
+        _, video = self.calendar.phone_payload(self.exports.items[0]['name'])
+        self.assertEqual(video['kind'], 'video')
+
     def test_phone_status_shows_on_the_export(self):
         name = self.exports.items[0]['name']
         self.exports.jobs = {f'{1:032x}': {'kind': 'phone', 'phase': 'running', 'stage': 'Sending to phone', 'phone': {'export': name}}}
@@ -285,3 +297,63 @@ class ScheduleTests(unittest.TestCase):
                 finally:
                     server.shutdown()
                     worker.join()
+
+
+class PhoneAutoTests(unittest.TestCase):
+    """Send to phone on a timer: each flagged export goes to the phone shortly before its slot."""
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.exports = Exports(temp.name)
+        self.at = datetime(2026, 11, 16, 11, tzinfo=timezone.utc)
+        self.calendar = Calendar(self.exports, lambda: self.at)
+        self.slot = slots(date(2026, 11, 17))[2]  # 14:00 ET
+        self.name = self.exports.items[0]['name']
+        self.calendar.assign(self.name, self.slot)
+        self.calendar.context(self.name, {'phone_auto': True})
+        self.due = datetime.fromisoformat(self.slot).astimezone(timezone.utc)
+
+    def test_claims_flagged_export_30_minutes_before_its_slot(self):
+        self.at = self.due - timedelta(minutes=31)
+        self.assertEqual(self.calendar.claim_phone(), [])
+        self.at = self.due - timedelta(minutes=30)
+        self.assertEqual(self.calendar.claim_phone(), [self.name])
+        self.assertEqual(self.calendar.claim_phone(), [])
+
+    def test_unflagged_sent_and_stale_slots_are_not_claimed(self):
+        later = slots(date(2026, 11, 17))[3]
+        self.calendar.assign(self.exports.items[1]['name'], later)
+        self.at = self.due - timedelta(minutes=10)
+        self.calendar.context(self.name, {'phone_auto': False})
+        self.assertEqual(self.calendar.claim_phone(), [])
+        self.calendar.context(self.name, {'phone_auto': True})
+        self.calendar.phone_sent(self.name, '/tmp/x.mp4')
+        self.assertEqual(self.calendar.claim_phone(), [])
+        self.calendar.context(self.exports.items[1]['name'], {'phone_auto': True})
+        self.at = datetime.fromisoformat(later).astimezone(timezone.utc) + timedelta(minutes=46)
+        self.assertEqual(self.calendar.claim_phone(), [])
+
+    def test_failed_send_retries_every_10_minutes_up_to_three_times(self):
+        claims = []
+        for minutes in (30, 25, 20, 10, 0, -10, -20):
+            self.at = self.due - timedelta(minutes=minutes)
+            claims.append(bool(self.calendar.claim_phone()))
+        self.assertEqual(claims, [True, False, True, True, False, False, False])
+
+    def test_worker_sends_claims_and_waits_for_a_running_phone_job(self):
+        worker = ScheduleWorker(self.calendar, self.exports.root)
+        sent = []
+        worker.phone = lambda names: sent.append(names) or {'started': names, 'failed': []}
+        self.at = self.due - timedelta(minutes=20)
+        self.exports.jobs = {f'{1:032x}': {'kind': 'export', 'phase': 'running'}}
+        worker.phone_tick()
+        self.assertEqual(sent, [])
+        self.exports.jobs = {}
+        worker.phone_tick()
+        self.assertEqual(sent, [[self.name]])
+        worker.phone_tick()
+        self.assertEqual(sent, [[self.name]])
+
+    def test_phone_auto_shows_on_the_export(self):
+        item = next(row for row in self.calendar.view(date(2026, 11, 17))['exports'] if row['name'] == self.name)
+        self.assertTrue(item['phone_auto'])

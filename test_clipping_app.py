@@ -103,6 +103,8 @@ class StudioTests(unittest.TestCase):
             first=bank[0]['id']
             self.assertEqual(bank[0]['title'],'First')
             self.assertEqual(bank[0]['tags'], [])
+            # Created is when the export list was written, read from the cache without another stat.
+            self.assertAlmostEqual(bank[0]['created'], (dest/'export.json').stat().st_mtime, places=3)
             self.studio.save_clip_tags({'id': first, 'tags': [' NFL ', 'Celebration dance']})
             self.assertEqual(self.studio.bank()[0]['tags'], ['nfl', 'celebration dance'])
             with self.assertRaises(ValueError):
@@ -129,6 +131,20 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(image.shape[:2],(180,320))
         self.assertGreater(int(image[90,160,2]),200)
         self.assertEqual(set(self.root.rglob('*')),before)
+
+    def test_clip_thumbnails_are_kept_on_disk_until_the_clip_changes(self):
+        video=self.root/'sample.mp4'
+        writer=cv2.VideoWriter(str(video),cv2.VideoWriter_fourcc(*'mp4v'),5,(64,36))
+        for _ in range(5):writer.write(np.full((36,64,3),(0,0,255),dtype=np.uint8))
+        writer.release()
+        stat=video.stat()
+        first=app.cached_video_thumbnail(video,stat.st_mtime_ns,stat.st_size)
+        with patch.object(app,'video_thumbnail',side_effect=AssertionError('decoded again')):
+            self.assertEqual(app.cached_video_thumbnail(video,stat.st_mtime_ns,stat.st_size),first)
+        self.assertEqual(len(list((self.root/'output'/'thumb-cache').rglob('*.jpg'))),1)
+        with patch.object(app,'video_thumbnail',return_value=b'new') as decode:
+            self.assertEqual(app.cached_video_thumbnail(video,stat.st_mtime_ns+1,stat.st_size),b'new')
+            decode.assert_called_once()
 
     def test_archive_library_and_scene_thumbnails_use_saved_boards(self):
         item = self.studio.library()[0]
@@ -168,6 +184,22 @@ class StudioTests(unittest.TestCase):
         item['clips'] = str(dest)
         with patch.object(self.studio, 'reload'):
             self.assertEqual(len(self.studio.bank()), 2, listed)
+
+    def test_bank_skips_path_lookup_for_clips_missing_from_their_folder(self):
+        item = next(iter(self.studio.items.values()))
+        dest = self.root / 'external'; dest.mkdir()
+        (dest / 'kept.mp4').write_bytes(b'video')
+        missing = dest / 'deleted.mp4'
+        (dest / 'export.json').write_text(json.dumps({'source': item['plan']['source'], 'files': [str(dest / 'kept.mp4'), str(missing)]}))
+        item['clips'] = str(dest)
+        resolved = []
+        original = Path.resolve
+        def spy(path, *args, **kwargs):
+            resolved.append(str(path))
+            return original(path, *args, **kwargs)
+        with patch.object(app.Path, 'resolve', spy), patch.object(self.studio, 'reload'):
+            self.assertEqual(self.studio.exported_clips(item), {0: dest / 'kept.mp4'})
+        self.assertNotIn(str(missing), resolved)
 
     def test_saved_clip_playback_after_preview_cleanup_is_manifest_scoped(self):
         item=next(iter(self.studio.items.values()))
@@ -256,6 +288,42 @@ class YoutubeFormatTests(unittest.TestCase):
     def test_unknown_quality_is_refused(self):
         with self.assertRaisesRegex(ValueError, 'Choose standard or best quality.'):
             app.youtube_formats(False, '8k')
+
+
+class YoutubeDownloadDirTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        base = Path(self.temp.name)
+        self.output, self.drive = base / 'output', base / 'Drive' / '!GTA 6'
+        (self.drive / 'clips').mkdir(parents=True)
+        (self.output / 'youtube-sources' / 'GTA 6').mkdir(parents=True)
+        (self.output / 'youtube-sources' / 'GTA 6' / 'clips').symlink_to(self.drive / 'clips')
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def other_drive(self):
+        real = Path.stat
+        clips = (self.drive / 'clips').resolve()
+        def stat(path, *args, **kwargs):
+            result = real(path, *args, **kwargs)
+            if Path(path) == clips:
+                return os.stat_result((*result[:2], result.st_dev + 1, *result[3:]))
+            return result
+        return patch.object(Path, 'stat', stat)
+
+    def test_downloads_next_to_clips_on_another_drive(self):
+        with self.other_drive():
+            self.assertEqual(app.youtube_download_dir(self.output, 'GTA 6'), self.drive.resolve())
+
+    def test_same_drive_or_missing_clips_download_to_output(self):
+        self.assertEqual(app.youtube_download_dir(self.output, 'GTA 6'), self.output)
+        with self.other_drive():
+            self.assertEqual(app.youtube_download_dir(self.output, 'new aesthetic'), self.output)
+
+    def test_aesthetic_outside_the_source_library_downloads_to_output(self):
+        with self.other_drive():
+            self.assertEqual(app.youtube_download_dir(self.output, '../youtube-sources/../../Drive/!GTA 6'), self.output)
 
 
 class CachedJsonTests(unittest.TestCase):

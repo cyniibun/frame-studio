@@ -160,6 +160,28 @@ class RunTests(unittest.TestCase):
         self.assertEqual([d['audio']['song_title'] for d in drafts], ['Song s3', 'Song s1'])
         self.assertEqual([d['title'][-12:] for d in drafts], ['03 · Song s3', '04 · Song s1'])
 
+    def test_run_stamps_recipe_id_on_every_draft(self):
+        for extra in ({}, {'mode': 'stretchtok'}):
+            recipe = self.store.save(recipe_data(**extra))
+            drafts = self.drafts(self.runner.run_now(recipe['id']))
+            self.assertTrue(drafts)
+            for draft in drafts:
+                self.assertEqual(draft['recipe_id'], recipe['id'])
+
+    def test_run_count_override_does_not_change_saved_recipe(self):
+        recipe = self.store.save(recipe_data(hooks='\n'.join(f'h{i}' for i in range(1, 8))))
+        job = self.runner.run_now(recipe['id'], count=5)
+        self.assertEqual((job['phase'], job['made'], job['total']), ('done', 5, 5))
+        self.assertEqual(self.store.get(recipe['id'])['count'], recipe['count'])
+        self.assertEqual(self.runner.run_now(recipe['id'])['made'], 2)
+
+    def test_run_count_out_of_range_is_refused(self):
+        recipe = self.store.save(recipe_data())
+        for bad in (0, 51, True, '3', 2.5):
+            with self.assertRaisesRegex(ValueError, 'count'):
+                self.runner.run_now(recipe['id'], count=bad)
+        self.assertEqual(self.runner.job()['phase'], 'idle')
+
     def test_stretchtok_recipe_makes_one_take_stretched_drafts(self):
         recipe = self.store.save(recipe_data(mode='stretchtok', short_clip='slow', count=3))
         self.assertEqual((recipe['mode'], recipe['short_clip']), ('stretchtok', 'slow'))

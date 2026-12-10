@@ -1,6 +1,6 @@
 # Frame: where we are and what's next
 
-**Last updated:** 2026-12-08. **Audience:** collaborators and their coding agents. Read this before suggesting
+**Last updated:** 2026-12-10. **Audience:** collaborators and their coding agents. Read this before suggesting
 product, business or infrastructure work: it records decisions already made, so please don't re-propose them.
 
 ## Where we are
@@ -16,7 +16,9 @@ The planned shape is **hybrid**:
 - a **web app / cloud layer** for logins, teams, approvals, scheduling through official APIs, analytics and
   billing, and cloud rendering for users working in the browser.
 
-What exists today is this repo: the local Mac app. There is no cloud component yet.
+What exists today is this repo: the local Mac app, updated 2026-12-10 to the owner's current build (image drafts,
+GIFToks, Giphy search and a GIF inbox, a review feed with platform overlays, Solarize, clip-audio mixing; see
+[`CHANGELOG.md`](CHANGELOG.md)). There is no cloud component yet.
 
 ## Decisions already made (don't re-suggest)
 
@@ -41,6 +43,8 @@ Labels: 🔴 must change before selling · 🟡 needed for a paid beta · 🟢 l
 | 🔴 | TikTok sound downloads (fetches sound pages and CDN audio with a browser user agent) | `tiktok_audio.py` | Out of the product: customers upload audio they own (labels own their catalog). A TikTok sound **link** can stay as metadata. |
 | 🔴 | YouTube import | `clipping_app.py` (YouTube import), `setup.command` | Remove from this repo (decided above). Replace with import from local files, Dropbox, Google Drive, Frame.io or a DAM (digital asset library) link. |
 | 🟡 | Hook research depends on an external TikTok monitor | `hook_research.py`, `frame_config.RESEARCH_FOLDER` | Product version uses each customer's own analytics through official APIs, plus hooks they enter. |
+| 🟡 | GIF search and import (added 2026-12-10) | `giphy.py`, `hook_gifs.py`, `gif_inbox.py`, `single_shot.py` | Giphy search already uses Giphy's official API with a key, kept server-side and rate-capped. For a product: apply for a Giphy production key (Giphy reviews apps and requires its attribution), check Tenor's terms for link imports, and remember reaction GIFs of real people and shows are third-party content: fine for fan pages, a rights question for label-run commercial campaigns. |
+| 🟢 | Review feed overlays imitate TikTok / Reels / Shorts screens | `ui/platform-chrome.js` | Fine as an internal safe-area preview. Don't use the platforms' logos or screens in marketing material. |
 
 ### Encoding (open: needs a decision)
 

@@ -14,6 +14,11 @@ from clipper import save
 EASTERN = ZoneInfo('America/New_York')
 HOURS = (10, 12, 14, 16, 18, 20)
 CUTOFF = timedelta(hours=3)
+# Send to phone on a timer: flagged exports go out this long before their slot, retried if a send fails.
+PHONE_LEAD = timedelta(minutes=30)
+PHONE_GRACE = timedelta(minutes=45)
+PHONE_RETRY = timedelta(minutes=10)
+PHONE_TRIES = 3
 import frame_config
 
 ACCOUNT = frame_config.TIKTOK_ACCOUNT
@@ -186,7 +191,7 @@ class Calendar:
                     raise ValueError('Paste a canonical TikTok sound link from its music page.')
                 value = urlunsplit(('https', 'www.tiktok.com', url.path.rstrip('/'), '', ''))
             fields['sound_url'] = value
-        for name_field in ('ready', 'manual_sound', 'original_audio'):
+        for name_field in ('ready', 'manual_sound', 'original_audio', 'phone_auto'):
             if name_field in changes:
                 if not isinstance(changes[name_field], bool):
                     raise ValueError('Choose how this export should be scheduled.')
@@ -199,6 +204,30 @@ class Calendar:
     def phone_sent(self, name, file):
         with self.locked(write=True) as data:
             data['context'].setdefault(name, {}).update(phone_sent_at=self.clock().isoformat(), phone_file=file)
+
+    def claim_phone(self):
+        """Exports flagged for phone delivery whose slot is close. Claims are recorded under the
+        calendar lock, so several Frame windows never send the same post twice."""
+        at = self.clock()
+        claimed = []
+        with self.locked(write=True) as data:
+            for slot, row in sorted(data['entries'].items()):
+                name = row['export']
+                context = data['context'].get(name, {})
+                due = datetime.fromisoformat(slot).astimezone(timezone.utc)
+                if (not context.get('phone_auto') or context.get('phone_sent_at') or row['phase'] not in ('assigned', 'failed')
+                        or not due - PHONE_LEAD <= at < due + PHONE_GRACE or context.get('phone_tries', 0) >= PHONE_TRIES):
+                    continue
+                last = context.get('phone_claimed_at')
+                if last and at - datetime.fromisoformat(last) < PHONE_RETRY:
+                    continue
+                match = EXPORT_NAME.fullmatch(name)
+                if match and self.assembly.job(match[1]).get('phase') in ('queued', 'running'):
+                    continue
+                context.update(phone_claimed_at=at.isoformat(), phone_tries=context.get('phone_tries', 0) + 1)
+                data['context'][name] = context
+                claimed.append(name)
+        return claimed
 
     def phone_payload(self, name):
         """What the phone handoff needs: the post's hook, caption, slot and sound, from saved Schedule details."""
@@ -213,6 +242,7 @@ class Calendar:
             slot, entry = next(((key, row) for key, row in data['entries'].items() if row['export'] == name), (None, {}))
         hook = context.get('hook') if context.get('hook') is not None else draft.get('hook', '')
         return draft_id, {'export': name, 'title': draft.get('title', ''), 'hook': hook,
+                          'kind': 'image' if draft.get('mode') == 'image' else 'video',
                           'caption': entry.get('caption') or context.get('caption', ''), 'slot': slot,
                           'sound_url': context.get('sound_url', ''), 'sound_start': context.get('sound_start'),
                           'original_audio': bool(context.get('original_audio'))}

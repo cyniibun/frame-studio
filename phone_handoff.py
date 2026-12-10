@@ -73,6 +73,8 @@ def notes(info):
         lines.append('Sound: ' + info['sound_url'] + (f' · start at {start:.1f}s' if isinstance(start, (int, float)) else ''))
     elif info.get('original_audio'):
         lines.append('Sound: keep the video’s original audio')
+    if info.get('kind') == 'image':
+        lines.append('Post as a Photo · add a sound in TikTok')
     order = [label for label, key in (('hook (add with TikTok text)', 'hook'), ('caption', 'caption')) if (info.get(key) or '').strip()]
     lines.append('Next: ' + (' then '.join(order) if order else 'no hook or caption saved'))
     bubbles = ['\n'.join(lines)]

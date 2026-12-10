@@ -21,11 +21,19 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 import time
+import unicodedata
 import assembly
+import single_shot
 import frame_config
 import hook_research
 import recipes
 import tiktok_audio
+import frame_secrets
+import giphy
+import gif_inbox
+import review_feed
+import hook_gifs
+import urllib.request
 from schedule import Calendar, EASTERN, slot_key
 from schedule_worker import ScheduleWorker, suggest as suggest_schedule_caption
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -123,6 +131,12 @@ def read_json_cached(path, default=None):
     return data
 
 
+def cached_json_time(path):
+    """Modified time (Unix seconds) of a file read_json_cached last parsed, without touching the drive again."""
+    hit = _json_cache.get(str(path))
+    return hit[0][0] / 1e9 if hit else None
+
+
 def move_to_trash(path):
     if path.is_symlink():
         raise ValueError('This item is a symbolic link. Manage it in Finder.')
@@ -142,6 +156,21 @@ def youtube_formats(audio, quality):
     return f'{video}+ba[ext=m4a]/{fallback}' if audio else video
 
 
+def youtube_download_dir(output, aesthetic):
+    """Where yt-dlp downloads and merges. When the aesthetic's clips live on another drive,
+    work there, so a 4K download doesn't need twice its size free on the Frame disk."""
+    sources = (output / 'youtube-sources').resolve()
+    try:
+        source_root = (sources / aesthetic).resolve()
+        clips = (source_root / 'clips').resolve(strict=True)
+        if (source_root.is_relative_to(sources) and clips.is_dir()
+                and clips.stat().st_dev != output.stat().st_dev):
+            return clips.parent
+    except (OSError, ValueError):
+        pass
+    return output
+
+
 class Studio:
     def __init__(self):
         self.token = secrets.token_urlsafe(24)
@@ -151,11 +180,21 @@ class Studio:
         self.assembly_store = assembly.Store(ROOT / 'output' / 'assembly')
         self.calendar = Calendar(self.assembly_store)
         self.schedule_worker = ScheduleWorker(self.calendar, ROOT)
+        self.schedule_worker.phone = self.send_to_phone
         self.lock = threading.RLock()
         self.logs = []
         self.phase = 'idle'
         self.tiktok_audio_job = {'phase': 'idle'}
+        # GIF search: the API key is read server-side per call and never sent to the page.
+        self.secrets = frame_secrets.Secrets(ROOT)
+        self.giphy_limit = giphy.HourlyLimit(ROOT / 'output' / 'giphy' / 'api-calls.json')
+        self.giphy_fetch = urllib.request.urlopen
+        self.gif_inbox = gif_inbox.Inbox(ROOT / 'output' / 'giphy' / 'inbox.json')
+        self.gif_auto_budget = giphy.HourlyLimit(ROOT / 'output' / 'giphy' / 'auto-calls.json', gif_inbox.AUTO_HOURLY)
+        self.gif_cycle_lock = threading.Lock()
+        self.review = review_feed.Decisions(ROOT / 'output' / 'assembly' / 'review.json')
         self.youtube_job = {'phase': 'idle'}
+        self.gif_job = {'phase': 'idle'}
         self.youtube_process = self.youtube_thread = None
         self.photo_store = PhotoStore(ROOT / 'output' / 'photos')
         self.recipe_store = recipes.RecipeStore(ROOT / 'output' / 'assembly')
@@ -224,7 +263,9 @@ class Studio:
         fields = ('id', 'name', 'source', 'category', 'batch', 'duration', 'scene_count', 'excluded', 'clip_count', 'status', 'profile')
         result = {k: item[k] for k in fields}
         first = next((i for i, s in enumerate(item['plan']['scenes']) if not engine.clipper.excluded_scene(s)), None)
-        result['cover'] = f'/{self.token}/thumb/{item["id"]}/{first}' if item['boards'] and first is not None else None
+        # Sources without storyboards (GIF imports) take their cover from the exported clip itself.
+        has_picture = bool(item['boards']) or (item['plan'].get('kind') == 'gif' and bool(item.get('clips')))
+        result['cover'] = f'/{self.token}/thumb/{item["id"]}/{first}' if has_picture and first is not None else None
         return result
 
     def library(self):
@@ -349,6 +390,7 @@ class Studio:
         except OSError:
             return {}
         paths = {}
+        listed = None
         for index, filename in zip(indices, files):
             path = Path(filename)
             if path.parent == destination and path.name in regular_files:
@@ -358,6 +400,12 @@ class Studio:
                 # Recorded through another route to the same folder (e.g. a symlinked mount): one listing answers it.
                 paths[index] = destination / path.name
             else:
+                # A name no listed file matches, even ignoring Unicode form and case, was deleted:
+                # skip the slow per-file lookup (thousands of these on an external drive made Clip banks slow).
+                if listed is None:
+                    listed = {unicodedata.normalize('NFC', name).casefold() for name in regular_files}
+                if unicodedata.normalize('NFC', path.name).casefold() not in listed:
+                    continue
                 # Exact lookup, e.g. names whose Unicode form differs from the drive's folder listing (café).
                 path = path.resolve()
                 if path.parent == destination and path.suffix.lower() == '.mp4' and path.is_file():
@@ -369,9 +417,12 @@ class Studio:
             self.reload()
             banks = []
             index = {}
-            for item in self.items.values():
+            items = list(self.items.values())
+            resolved = {}
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                listings = list(pool.map(lambda item: self.exported_clips(item, resolved), items))
+            for item, clips in zip(items, listings):
                 cover = None
-                clips = self.exported_clips(item)
                 for scene_index, path in clips.items():
                     key = hashlib.sha256(str(path).encode()).hexdigest()
                     index[key] = (item['id'], scene_index)
@@ -389,11 +440,13 @@ class Studio:
             clips = []
             tags = self.tag_store.all_tags() if include_tags else {}
             items = list(self.items.values())
-            # Listing clip folders on the T7 is I/O bound; a few threads overlap the waits.
+            # Listing clip folders on an external drive is I/O bound; a few threads overlap the waits.
             resolved = {}
             with ThreadPoolExecutor(max_workers=8) as pool:
                 listings = list(pool.map(lambda item: self.exported_clips(item, resolved), items))
             for item, exported in zip(items, listings):
+                # When the source's clips were exported: the time its bank's export list was written.
+                created = cached_json_time(resolved[str(item['clips'])] / 'export.json') if exported else None
                 for index, path in exported.items():
                     scene = item['plan']['scenes'][index]
                     clip_id = hashlib.sha256(str(path).encode()).hexdigest()
@@ -401,6 +454,8 @@ class Studio:
                                   'source_id': item['id'], 'source': item['source'],
                                   'source_name': item['name'], 'category': item['category'],
                                   'title': scene['title'], 'scene_index': index, 'tags': tags.get(clip_id, []),
+                                  'kind': item['plan'].get('kind', 'clip'),
+                                  'created': created,
                                   'duration': scene['end'] - scene.get('export_start', scene['start']),
                                   'start': scene.get('export_start', scene['start']),
                                   'clip': f'/{self.token}/bank-clip/{clip_id}',
@@ -479,6 +534,120 @@ class Studio:
                 engine.clipper.save(self.tag_store.job_path, job)
             return job
 
+    def gif_status(self):
+        return {'key': self.secrets.source('giphy'), 'remaining': self.giphy_limit.remaining(), 'limit': self.giphy_limit.limit}
+
+    def gif_search(self, data):
+        results = giphy.search(data.get('q'), keys=self.secrets, limit=self.giphy_limit, fetch=self.giphy_fetch,
+                               offset=int(data.get('offset') or 0))
+        return {'results': results, 'remaining': self.giphy_limit.remaining()}
+
+    def gif_suggest(self, data):
+        return hook_gifs.suggest(data.get('hook'), refs=self.gif_inbox.teaching() + self.assembly_store.hooks(),
+                                 avoid=self.gif_inbox.blocked_faces())
+
+    def gif_hooks(self):
+        """Hooks written in drafts, newest first: the auto-pull reads each one once."""
+        drafts = sorted(self.assembly_store.all(), key=lambda d: d.get('updated', d.get('created', 0)) or 0, reverse=True)
+        return list(dict.fromkeys(str(d.get('hook') or '').strip() for d in drafts if str(d.get('hook') or '').strip()))
+
+    def gif_library(self):
+        """Faces to keep restocking: kept picks first, then the tagged refs."""
+        faces = [p['gif_face'] for p in self.gif_inbox.teaching()]
+        faces += [h.get('gif_face') for h in self.assembly_store.hooks() if h.get('origin') == '!!ref research' and h.get('gif_face')]
+        return list(dict.fromkeys(f for f in faces if f))
+
+    def gif_autopull_cycle(self):
+        if not self.gif_inbox.enabled():return {'skipped': 'off'}
+        if not self.secrets.get('giphy'):return {'skipped': 'no key'}
+        if not self.gif_cycle_lock.acquire(blocking=False):return {'skipped': 'running'}
+        try:
+            refs = self.gif_inbox.teaching() + self.assembly_store.hooks()
+            avoid = self.gif_inbox.blocked_faces()
+            search = lambda q, offset=0: giphy.search(q, keys=self.secrets, limit=self.giphy_limit, fetch=self.giphy_fetch,
+                                                      offset=offset, count=gif_inbox.PAGE)
+            return gif_inbox.run_cycle(self.gif_inbox, hooks=self.gif_hooks(), library=self.gif_library(),
+                                       suggest=lambda hook: hook_gifs.suggest(hook, refs=refs, avoid=avoid), search=search,
+                                       trending=lambda: giphy.trending(keys=self.secrets, limit=self.giphy_limit, fetch=self.giphy_fetch),
+                                       budget=self.gif_auto_budget)
+        finally:
+            self.gif_cycle_lock.release()
+
+    def review_feed(self, query):
+        recipe = query.get('recipe') or None
+        items, counts = review_feed.feed(self.assembly_store, self.review, recipe_id=recipe, include_reviewed=bool(query.get('all')))
+        return {'items': items, 'counts': counts}
+
+    def review_decide(self, data):
+        key = str(data.get('id') or '')
+        try:draft = self.assembly_store.detail(key)
+        except (ValueError, OSError):raise ValueError('Draft not found') from None
+        self.review.decide(key, data.get('decision'), draft=draft)
+        return {'id': key, 'decision': data.get('decision')}
+
+    def review_undo(self, data):
+        self.review.undo(str(data.get('id') or ''))
+        return {'id': str(data.get('id') or '')}
+
+    def gif_inbox_view(self):
+        return {'items': self.gif_inbox.pending()[:200], **self.gif_inbox.summary(), 'enabled': self.gif_inbox.enabled(),
+                'auto_remaining': self.gif_auto_budget.remaining(), 'auto_limit': self.gif_auto_budget.limit}
+
+    def gif_inbox_keep(self, data):
+        ids = [str(i) for i in data.get('ids') or []]
+        items = {i['id']: i for i in self.gif_inbox.pending()}
+        urls = [items[i]['url'] for i in ids if i in items and items[i].get('url')]
+        if not urls:raise ValueError('Tick the GIFs to keep first.')
+        # Import first: if Frame can't start it, the GIFs stay in the inbox.
+        job = self.start_gif_import({'urls': urls, 'aesthetic': data.get('aesthetic')})
+        self.gif_inbox.keep(ids)
+        return job
+
+    def gif_inbox_dismiss(self, data):
+        self.gif_inbox.dismiss([str(i) for i in data.get('ids') or []])
+        return self.gif_inbox.summary()
+
+    def gif_autopull_set(self, data):
+        self.gif_inbox.set_enabled(data.get('enabled') is True)
+        return {'enabled': self.gif_inbox.enabled()}
+
+    def gif_autopull_loop(self, stop, every=600, first=60):
+        """Runs while Frame is open. Limits, a missing key or a closed model just skip a cycle."""
+        if stop.wait(first):return
+        while True:
+            try:self.gif_autopull_cycle()
+            except Exception as error:print('GIF auto-pull skipped:', self.secrets.redact(error), flush=True)
+            if stop.wait(every):return
+
+    def start_gif_import(self, data):
+        urls, paths = data.get('urls') or [], data.get('paths') or []
+        if not isinstance(urls, list) or not isinstance(paths, list) or not (urls or paths) or len(urls) + len(paths) > 30 \
+                or any(not isinstance(v, str) for v in urls + paths):
+            raise ValueError(single_shot.LINK_ERROR)
+        aesthetic = data.get('aesthetic')
+        if not isinstance(aesthetic, str) or not aesthetic.strip():
+            raise ValueError('Choose or name an aesthetic.')
+        with self.lock:
+            if self.gif_job.get('phase') == 'running':
+                raise ValueError('A GIF import is already running.')
+            self.gif_job = {'phase': 'running', 'stage': 'Getting GIFs', 'done': 0, 'total': len(urls) + len(paths), 'started_at': time.time()}
+
+        def progress(done, total, name):
+            self.gif_job.update(stage=f'Converting {name}', done=done, total=total)
+
+        def work():
+            try:
+                ids = single_shot.import_gifs(self, paths=paths, urls=urls, aesthetic=aesthetic.strip(), progress=progress)
+            except (OSError, ValueError) as error:
+                self.gif_job.update(phase='error', stage='Could not import', error=str(error), finished_at=time.time())
+            else:
+                self.gif_job.update(phase='complete', stage='GIFs added', clip_ids=ids, done=len(ids), total=len(ids), finished_at=time.time())
+        threading.Thread(target=work, daemon=True).start()
+        return dict(self.gif_job)
+
+    def gif_import_status(self):
+        return dict(self.gif_job)
+
     def start_youtube_import(self, data):
         raw_url = data.get('url')
         if not isinstance(raw_url, str):
@@ -542,7 +711,7 @@ class Studio:
         media = None
         try:
             output.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=output, prefix='youtube-') as temp:
+            with tempfile.TemporaryDirectory(dir=youtube_download_dir(output, aesthetic), prefix='.frame-youtube-') as temp:
                 work = Path(temp)
                 formats = youtube_formats(audio, quality)
                 url = 'https://www.youtube.com/watch?v=' + video_id
@@ -583,8 +752,20 @@ class Studio:
                     source_root = source_root.resolve()
                     if not source_root.is_relative_to(output.resolve() / 'youtube-sources'):
                         raise ValueError('The aesthetic folder points outside the YouTube source library.')
-                    media = source_root / f'{engine.clipper.slug(title)} [{video_id}-{secrets.token_hex(4)}].mp4'
-                    (work / 'media.mp4').replace(media)
+                    target = source_root / f'{engine.clipper.slug(title)} [{video_id}-{secrets.token_hex(4)}].mp4'
+                    self.youtube_job.update(stage='Copying download')
+                # The download may be on another drive, so copying can take minutes: keep the lock free.
+                partial = target.with_name(f'.{target.name}.part')
+                try:
+                    shutil.move(work / 'media.mp4', partial)
+                    partial.replace(target)
+                except OSError:
+                    partial.unlink(missing_ok=True)
+                    raise
+                with self.lock:
+                    media = target
+                    if self.youtube_job.get('cancel_requested'):
+                        return
                     original = engine.clipper.signature(media)
                     self.youtube_job.update(stage='Waiting for clipping queue', source=str(media))
 
@@ -789,13 +970,13 @@ class Studio:
         return {'ok': True}
 
     def assembly_list(self):
-        return [{k: d[k] for k in ('id', 'title', 'updated', 'frames')} | {'cut_count': len(d['sequence']), 'aesthetic': d.get('aesthetic', 'Uncategorized'), 'cover_clip': next((c['clip_id'] for c in d['sequence'] if 'clip_id' in c), ''), 'audio': {'song_title': d['audio']['song_title']}, 'job': self.assembly_store.job(d['id'])} for d in self.assembly_store.all()]
+        return [{k: d[k] for k in ('id', 'title', 'updated', 'frames')} | {'created': self.assembly_store.created(d), 'cut_count': len(d['sequence']), 'aesthetic': d.get('aesthetic', 'Uncategorized'), 'cover_clip': next((c['clip_id'] for c in d['sequence'] if 'clip_id' in c), ''), 'audio': {'song_title': d.get('audio', {}).get('song_title', '')}, 'mode': d.get('mode', 'montage'), 'job': self.assembly_store.job(d['id'])} for d in self.assembly_store.all()]
 
     def assembly_detail(self, key):
         draft = self.assembly_store.detail(key)
         folder = self.assembly_store.folder(key)
         draft['job'] = self.assembly_store.job(key)
-        for kind in ('preview', 'export'):
+        for kind in ('preview', 'review', 'export'):
             result = read_json(folder / (kind + '.json'))
             if result:
                 try:
@@ -815,8 +996,8 @@ class Studio:
             if store.job(key).get('phase') in ('queued', 'running'):
                 raise ValueError('This draft already has a render in progress.')
             kind = data.get('kind')
-            if kind not in ('preview', 'export') and not (kind == 'phone' and extra):
-                raise ValueError('Choose preview or export.')
+            if kind not in ('preview', 'review', 'export') and not (kind == 'phone' and extra):
+                raise ValueError('Choose preview, review or export.')
             folder = store.folder(key)
             engine.clipper.save(folder / 'render.json', draft)
             engine.clipper.save(folder / 'job.json', {'phase': 'queued', 'stage': 'Waiting for processing slot', 'kind': kind, 'revision': draft['revision'], 'started_at': time.time(), 'done': 0, 'total': 0, **(extra or {})})
@@ -858,7 +1039,9 @@ class Studio:
 
     def assembly_source(self, key, asset):
         draft = self.assembly_store.detail(key)
-        record = draft['audio'] if asset == 'song' else next((item for item in draft['assets'] if item['id'] == asset), None)
+        if asset == 'photo' and draft.get('mode') == 'image':
+            return self.photo_store.image(draft['photo_assets'][0]['id'], 'preview')
+        record = draft.get('audio') if asset == 'song' else next((item for item in draft['assets'] if item['id'] == asset), None)
         if not record:
             raise ValueError('Source unavailable in this draft.')
         identity = record['source']
@@ -870,7 +1053,7 @@ class Studio:
         return path
 
     def assembly_media(self, key, kind):
-        if kind not in ('preview', 'export'):
+        if kind not in ('preview', 'review', 'export'):
             raise ValueError('Unknown render.')
         folder = self.assembly_store.folder(key)
         manifest = read_json(folder / (kind + '.json'), {})
@@ -882,7 +1065,7 @@ class Studio:
             return self.assembly_store.export_path(raw.name)
         path = raw.resolve()
         expected = folder.resolve()
-        if path.parent != expected or path.suffix != '.mp4' or not path.is_file():
+        if path.parent != expected or path.suffix not in ('.mp4', '.jpg') or not path.is_file():
             raise ValueError('Render unavailable. Create it again.')
         return path
 
@@ -913,10 +1096,14 @@ class Studio:
     def thumbnail(self, key, index):
         item = self.items[key]
         scenes = item['plan']['scenes']
-        if not item['boards']:
-            raise ValueError('Preview images have been cleared.')
         if index < 0 or index >= len(scenes):
             raise ValueError('Unknown scene')
+        if not item['boards']:
+            clip = self.exported_clips(item).get(index) if item['plan'].get('kind') == 'gif' else None
+            if clip is None:
+                raise ValueError('Preview images have been cleared.')
+            stat = Path(clip).stat()
+            return cached_video_thumbnail(Path(clip), stat.st_mtime_ns, stat.st_size)
         shots = item['shots']
         if shots:
             shot_index = max(0, bisect.bisect_right([s['start'] for s in shots], scenes[index]['start']) - 1)
@@ -1207,6 +1394,25 @@ def video_thumbnail(path, modified, size):
     return encoded.tobytes()
 
 
+def cached_video_thumbnail(path, modified, size):
+    """Clip bank covers, saved on the Frame disk so each clip is decoded from the library drive once, not on every visit."""
+    key = hashlib.sha256(f'{path}\0{modified}\0{size}'.encode()).hexdigest()
+    cached = ROOT / 'output' / 'thumb-cache' / key[:2] / (key + '.jpg')
+    try:
+        return cached.read_bytes()
+    except OSError:
+        pass
+    data = video_thumbnail(path, modified, size)
+    try:
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=cached.parent, suffix='.tmp', delete=False) as handle:
+            handle.write(data)
+        os.replace(handle.name, cached)
+    except OSError:
+        pass
+    return data
+
+
 @lru_cache(maxsize=128)
 def crop_thumbnail(path, modified, tile):
     import cv2
@@ -1281,7 +1487,7 @@ def handler_for(studio):
                              'fonts/EBGaramond-Italic.ttf', 'fonts/SourceCodePro-Bold.ttf',
                              'fonts/Yesteryear-Regular.ttf', 'fonts/Abel-Regular.ttf'):
                     self.send((ROOT / 'ui' / route).read_bytes(), 'font/ttf')
-                elif route in ('assembly.js', 'assembly.css', 'recipes.js', 'frame-controls.js', 'schedule.js', 'schedule.css', 'photos.js', 'photo-blocks.js', 'tour.js', 'tour.css'):
+                elif route in ('assembly.js', 'assembly.css', 'recipes.js', 'frame-controls.js', 'schedule.js', 'schedule.css', 'photos.js', 'photo-blocks.js', 'single-shot.js', 'platform-chrome.js', 'review-feed.js', 'tour.js', 'tour.css'):
                     self.send((ROOT / 'ui' / route).read_bytes(), 'text/javascript; charset=utf-8' if route.endswith('.js') else 'text/css; charset=utf-8')
                 elif route in ('', 'app.js', 'app.css', 'audio.js', 'audio.css'):
                     filename = {'': 'index.html', 'app.js': 'app.js', 'app.css': 'app.css', 'audio.js': 'audio.js', 'audio.css': 'audio.css'}[route]
@@ -1337,6 +1543,15 @@ def handler_for(studio):
                     self.send(studio.clip_transcript(route.rsplit('/', 1)[1]))
                 elif route == 'api/bank/tag-job':
                     self.send(studio.clip_tag_job())
+                elif route == 'api/bank/gif':
+                    self.send(studio.gif_import_status())
+                elif route == 'api/gifs/status':
+                    self.send(studio.gif_status())
+                elif route == 'api/gifs/inbox':
+                    self.send(studio.gif_inbox_view())
+                elif route == 'api/review/feed':
+                    query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                    self.send(studio.review_feed(query))
                 elif route == 'api/bank/youtube':
                     self.send(studio.youtube_status())
                 elif route == 'api/collections':
@@ -1356,7 +1571,7 @@ def handler_for(studio):
                 elif route.startswith('bank-thumb/'):
                     path = studio.bank_clip(route.split('/')[-1])
                     stat = path.stat()
-                    self.send_image(f'{stat.st_mtime_ns}-{stat.st_size}', lambda: video_thumbnail(path, stat.st_mtime_ns, stat.st_size))
+                    self.send_image(f'{stat.st_mtime_ns}-{stat.st_size}', lambda: cached_video_thumbnail(path, stat.st_mtime_ns, stat.st_size))
                 elif route.startswith('photo/'):
                     _, key, size = route.split('/')
                     image = studio.photo_store.image(key, size)
@@ -1447,6 +1662,25 @@ def handler_for(studio):
                     self.send(studio.start_clip_tag_job(data))
                 elif route == 'api/bank/tag-cancel':
                     self.send(studio.cancel_clip_tag_job())
+                elif route == 'api/bank/gif':
+                    self.send(studio.start_gif_import(data))
+                elif route == 'api/gifs/search':
+                    self.send(studio.gif_search(data))
+                elif route == 'api/gifs/suggest':
+                    self.send(studio.gif_suggest(data))
+                elif route == 'api/review/decide':
+                    self.send(studio.review_decide(data))
+                elif route == 'api/review/undo':
+                    self.send(studio.review_undo(data))
+                elif route == 'api/gifs/inbox/keep':
+                    self.send(studio.gif_inbox_keep(data))
+                elif route == 'api/gifs/inbox/dismiss':
+                    self.send(studio.gif_inbox_dismiss(data))
+                elif route == 'api/gifs/autopull':
+                    self.send(studio.gif_autopull_set(data))
+                elif route == 'api/gifs/autopull/run':
+                    threading.Thread(target=studio.gif_autopull_cycle, daemon=True).start()
+                    self.send({'started': True})
                 elif route == 'api/bank/youtube':
                     self.send(studio.start_youtube_import(data))
                 elif route == 'api/bank/youtube-cancel':
@@ -1468,18 +1702,19 @@ def handler_for(studio):
                 elif route == 'api/recipes/reset-hooks':
                     self.send(studio.recipe_store.reset_hooks(data['id'], data['revision']))
                 elif route == 'api/recipes/run':
-                    self.send(studio.recipe_runner.start(data['id']))
+                    self.send(studio.recipe_runner.start(data['id'], data.get('count')))
                 elif route == 'api/recipes/cancel':
                     self.send(studio.recipe_runner.cancel())
                 elif route == 'api/assembly/move':
                     self.send(studio.assembly_store.move(data['id'],data['aesthetic']))
                 elif route == 'api/assembly/save':
                     self.send(studio.assembly_store.update(data['id'], data['revision'], data['changes']))
+                elif route == 'api/assembly/replace-photo':
+                    self.send(single_shot.replace_photo(studio, data))
                 elif route == 'api/assembly/replace':
                     self.send(assembly.replace_clip(studio, data))
                 elif route == 'api/assembly/reroll':
-                    draft = studio.assembly_store.detail(data['id'])
-                    self.send(studio.assembly_store.update(data['id'], data['revision'], {'sequence': assembly.reroll(draft, data.get('indices'))}, track_reroll=True))
+                    self.send(assembly.reroll_draft(studio, data))
                 elif route == 'api/assembly/regenerate':
                     draft = studio.assembly_store.detail(data['id'])
                     self.send(studio.assembly_store.update(data['id'], data['revision'], {'sequence': assembly.regenerate(draft)}))
@@ -1614,6 +1849,8 @@ def main():
     studio.schedule_worker.start()
     # Warm the clip bank listing so the first visit to Clip banks is quick.
     threading.Thread(target=studio.warm_bank, daemon=True).start()
+    gif_stop = threading.Event()
+    threading.Thread(target=studio.gif_autopull_loop, args=(gif_stop,), daemon=True).start()
     url = f'http://127.0.0.1:{server.server_port}/{studio.token}/'
     if '--browser' in sys.argv:
         print(url, flush=True)
@@ -1626,6 +1863,7 @@ def main():
         # Saved work survives an unexpected native window exit.
         if studio.running():
             studio.process.wait()
+    gif_stop.set()
     studio.schedule_worker.stop.set()
     studio.schedule_worker.wake()
     server.shutdown()

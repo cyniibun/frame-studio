@@ -696,6 +696,8 @@ class Studio:
         path = Path(path)
         when = eastern_slot(slot)
         enforce_cutoff(when)
+        if path.suffix.lower() == '.jpg':
+            raise StudioError('Image posts go through Send to phone.')
         if path.suffix.lower() != '.mp4' or not path.is_file() or not caption.strip():
             raise StudioError('Choose an available Frame MP4 export and a caption.')
         before = self.last_posts if self.last_posts is not None else self.list_scheduled()

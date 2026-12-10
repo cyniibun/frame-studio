@@ -1,5 +1,6 @@
-"""Tag existing clip exports using sampled frames and review descriptions."""
+"""Tag existing clip exports using a sampled frame and review descriptions."""
 import base64
+from collections import defaultdict
 import json
 import subprocess
 import sys
@@ -12,6 +13,11 @@ from processing_slot import processing_slot
 
 
 MODEL = 'qwen3.5:latest'
+# The model is the bottleneck (about 1.2–1.8 s a clip on an M1 Max) and Ollama runs one request at a time,
+# so the speedups are fewer model calls and less waiting between them:
+STRIDE = 10          # in a DJ set chopped into hundreds of clips, ask the model about every 10th clip...
+SET_MIN_CLIPS = 40   # ...and copy its tags to the clips around it (only for sets this big)
+HOLD_SECONDS = 15    # keep the processing slot for a run of clips, then let audio and previews in
 FORMAT = {'type': 'object', 'properties': {'tags': {'type': 'array', 'minItems': 1, 'maxItems': 6,
           'items': {'type': 'string', 'minLength': 1, 'maxLength': 48}}}, 'required': ['tags']}
 PROMPT = (
@@ -25,15 +31,16 @@ PROMPT = (
 
 
 def sample_frames(path, duration):
-    images = []
-    for position in (duration * .2, duration * .72):
+    # One middle frame: about 30% faster than two, with near-identical tags in a 16-clip check.
+    # Clips a frame or two long have no middle to seek to, so fall back to the first frame.
+    for position in (duration * .5, 0):
         result = subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-ss', str(max(0, position)),
                                  '-i', str(path), '-frames:v', '1', '-vf', 'scale=320:320:force_original_aspect_ratio=decrease',
                                  '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'],
                                 capture_output=True, timeout=20)
         if result.returncode == 0 and result.stdout:
-            images.append(base64.b64encode(result.stdout).decode())
-    return images
+            return [base64.b64encode(result.stdout).decode()]
+    return []
 
 
 def infer_tags(clip, images, check):
@@ -63,6 +70,95 @@ def infer_tags(clip, images, check):
                 process.kill()
                 process.wait()
     return json.loads(json.loads(result)['message']['content'])['tags']
+
+
+def is_set_source(clips):
+    """A DJ set / Boiler Room chopped into many camera-view clips that all look alike."""
+    first = clips[0]
+    return len(clips) >= SET_MIN_CLIPS and (
+        'festival' in str(first.get('category') or '').casefold()
+        or 'boiler room' in str(first.get('source_name') or '').casefold())
+
+
+def plan_tagging(candidates):
+    """Split untagged clips into ones the model tags and ones that copy a nearby anchor's tags.
+
+    Returns (tag, copy): tag is [(key, clip)], copy is [(key, clip, [anchor keys, nearest first])]."""
+    groups = defaultdict(list)
+    for key, clip in candidates.items():
+        groups[clip.get('source_id')].append((key, clip))
+    tag, copy = [], []
+    for members in groups.values():
+        if not is_set_source([clip for _, clip in members]):
+            tag += members
+            continue
+        start = lambda member: float(member[1].get('start') or 0)
+        members.sort(key=start)
+        anchors = members[::STRIDE]
+        if anchors[-1] is not members[-1]:
+            anchors.append(members[-1])
+        anchor_keys = {key for key, _ in anchors}
+        tag += anchors
+        for member in members:
+            if member[0] not in anchor_keys:
+                nearest = sorted(anchors, key=lambda anchor: abs(start(anchor) - start(member)))
+                copy.append((member[0], member[1], [key for key, _ in nearest]))
+    return tag, copy
+
+
+def tag_with_model(store, clips, check, counts):
+    """Model-tag clips, holding the processing slot for runs of up to HOLD_SECONDS."""
+    index = 0
+    while index < len(clips):
+        check()
+        store.update_job(stage='Waiting for processing slot')
+        with processing_slot(ROOT / 'output' / '.clipping-worker.lock', priority='clipping', check=check):
+            held = time.monotonic()
+            while index < len(clips) and time.monotonic() - held < HOLD_SECONDS:
+                key, clip = clips[index]
+                index += 1
+                check()
+                try:
+                    if store.tags(key) is None:
+                        path = clip['_path']
+                        before = signature(path)
+                        store.update_job(stage='Tagging ' + clip['title'])
+                        images = sample_frames(path, clip['duration'])
+                        check()
+                        if not images:
+                            raise ValueError('Could not read clip frames')
+                        tags = infer_tags(clip, images, check)
+                        check()
+                        if signature(path) != before or not tags:
+                            raise ValueError('The clip changed or the model returned no tags')
+                        counts['tagged'] += int(store.set_tags(key, tags, automatic=True))
+                except InterruptedError:
+                    raise
+                except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as error:
+                    print(clip['title'], str(error), flush=True)
+                    counts['failed'] += 1
+                counts['done'] += 1
+                store.update_job(**counts)
+
+
+def copy_from_anchors(store, copies, check, counts):
+    """Give each set clip the tags of the nearest anchor that got some; model-tag it if none did."""
+    store.update_job(stage=f'Copying tags across {len(copies)} DJ-set clips')
+    orphans = []
+    for number, (key, clip, anchors) in enumerate(copies, 1):
+        check()
+        tags = next((found for found in map(store.tags, anchors) if found), None)
+        if tags is None:
+            orphans.append((key, clip))
+            continue
+        counts['tagged'] += int(store.set_tags(key, tags, automatic=True))
+        counts['copied'] += 1
+        counts['done'] += 1
+        if number % 200 == 0:
+            store.update_job(**counts)
+    store.update_job(**counts)
+    if orphans:
+        tag_with_model(store, orphans, check, counts)
 
 
 def run_cancellable(command, check):
@@ -156,7 +252,7 @@ def run():
         if store.job().get('cancel_requested'):
             raise InterruptedError
 
-    done = tagged = failed = 0
+    counts = {'done': 0, 'tagged': 0, 'failed': 0, 'copied': 0}
     try:
         check()
         job = store.job()
@@ -176,38 +272,16 @@ def run():
                       if (not job.get('source') or c['source_id'] == job['source'])
                       and (members is None or c['id'] in members)
                       and (selected is None or c['id'] in selected) and c['id'] not in saved_tags}
+        to_tag, copies = plan_tagging(candidates)
         store.update_job(total=len(candidates))
-        for key, clip in candidates.items():
-            check()
-            if store.tags(key) is None:
-                store.update_job(stage='Waiting for processing slot')
-                try:
-                    path = clip['_path']
-                    before = signature(path)
-                    with processing_slot(ROOT / 'output' / '.clipping-worker.lock', priority='clipping', check=check):
-                        if signature(path) != before:
-                            raise ValueError('The clip changed while waiting to tag it')
-                        if store.tags(key) is None:
-                            store.update_job(stage='Tagging ' + clip['title'])
-                            images = sample_frames(path, clip['duration'])
-                            check()
-                            if not images:
-                                raise ValueError('Could not read clip frames')
-                            tags = infer_tags(clip, images, check)
-                            check()
-                            if signature(path) != before or not tags:
-                                raise ValueError('The clip changed or the model returned no tags')
-                            tagged += int(store.set_tags(key, tags, automatic=True))
-                except InterruptedError:
-                    raise
-                except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as error:
-                    print(clip['title'], str(error), flush=True)
-                    failed += 1
-            done += 1
-            store.update_job(done=done, tagged=tagged, failed=failed)
+        tag_with_model(store, to_tag, check, counts)
+        copy_from_anchors(store, copies, check, counts)
         check()
+        tagged, failed = counts['tagged'], counts['failed']
         if candidates:
             stage = f'Tagged {tagged} of {len(candidates)} clips'
+            if counts['copied']:
+                stage += f' ({counts["copied"]} DJ-set clips share a nearby clip\'s tags)'
         else:
             stage = 'No untagged clips in your selection' if selected is not None else 'No untagged clips in this bank'
         if failed:
@@ -215,7 +289,7 @@ def run():
         store.update_job(phase='error' if failed and failed == len(candidates) else 'complete',
                          stage=stage, finished_at=time.time())
     except InterruptedError:
-        store.update_job(phase='cancelled', stage=f'Tagging cancelled. {tagged} clips tagged.', finished_at=time.time())
+        store.update_job(phase='cancelled', stage=f'Tagging cancelled. {counts["tagged"]} clips tagged.', finished_at=time.time())
     except Exception as error:
         print(str(error), flush=True)
         message = str(error) if isinstance(error, RuntimeError) else 'Clip processing stopped. Check that your clip drive is connected and retry.'

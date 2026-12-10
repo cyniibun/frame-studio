@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -53,6 +54,10 @@ class AssemblyTests(unittest.TestCase):
             draft=store.create({'title':'Draft','audio':{'duration':3},'assets':[{'id':'a','duration':4}], 'sequence':[{'clip_id':'a','in':0,'frames':90}], 'frames':90})
             saved=store.update(draft['id'],1,{'title':'Changed','hook':'Text'})
             self.assertEqual(saved['revision'],2)
+            # Created stays put across edits; drafts saved before the field use their folder's creation time.
+            self.assertEqual(saved['created'],draft['created']);self.assertGreaterEqual(saved['updated'],saved['created'])
+            legacy={k:v for k,v in saved.items() if k!='created'}
+            self.assertAlmostEqual(store.created(legacy),os.stat(Path(tmp)/draft['id']).st_birthtime,places=3)
             with self.assertRaisesRegex(ValueError,'another'):store.update(draft['id'],1,{'title':'Old'})
             with self.assertRaises(ValueError):store.update(draft['id'],2,{'audio':{}})
             self.assertEqual(store.detail(draft['id'])['audio']['duration'],3)
@@ -164,7 +169,7 @@ class SpeedTests(unittest.TestCase):
             assembly.validate_sequence([{**cut,'in':1.1}],pool,90)
         with self.assertRaises(ValueError):
             assembly.validate_sequence([{**cut,'speed':True}],pool,90)
-        with self.assertRaisesRegex(ValueError,'No different eligible clips'):
+        with self.assertRaisesRegex(ValueError,'No other take fits'):
             assembly.reroll({'sequence':[cut],'assets':pool,'frames':90},[0])
 
 

@@ -55,7 +55,15 @@ The first launch shows a short tour, including a check of what is installed. Rep
    lyrics, and lets you mark the section used under your edits.
 5. **Create videos.** Make drafts from clips + a song section + a hook, adjust them in the editor and
    export. Batch makes many drafts at once; Recipes save a reusable look. MP4s go to
-   `<library>/Frame Exports`.
+   `<library>/Frame Exports`. Draft types:
+   - **Video:** clips cut to the song, with optional photo flashes and stacks.
+   - **StretchTok:** one clip stretched to 9:16 under a song section.
+   - **Image:** one photo + hook, rendered as a 1080×1920 JPG for a TikTok Photo post.
+   - **GIFTok:** a GIF looped under a song, fitted to the width.
+   Looks include reframes, film bars, mirror, Invert/text effects, Solarize (SOLAR//NEG) and a clip-audio
+   level mixed under the song.
+6. **Review feed.** Scroll finished drafts one 9:16 card at a time, with optional TikTok / Reels / Shorts
+   overlays to check safe areas, and keep or skip each with one key. Decisions persist and can be undone.
 
 ## Settings (`frame.json`)
 
@@ -81,8 +89,17 @@ Restart Frame after changing it.
   `.venv/bin/python -m playwright install chromium`. Nothing is sent until you complete a dry run and
   turn on live scheduling. Automated posting can conflict with TikTok's rules; posting the exported
   MP4s yourself is always an option.
-- **Send to phone.** Sends a hook-free render to your own iMessage so you can post from your phone
-  with TikTok's native text. Needs Messages signed in on the Mac.
+- **Send to phone.** Sends a hook-free render (or an image post) to your own iMessage so you can post
+  from your phone with TikTok's native text. Exports flagged on the Schedule page go out automatically
+  30 minutes before their slot. Needs Messages signed in on the Mac.
+- **GIF search (Giphy, Tenor links).** Add GIFs to a clip bank from files or Giphy/Tenor links. With a
+  Giphy API key, Create videos can search Giphy from the hook (the local model reads the joke's subtext
+  and picks reaction faces and moods), and an optional auto-pull fills a GIF inbox you keep or dismiss.
+  Searches stay under an hourly cap saved on disk. Keys never reach the browser or logs. Store them in
+  the macOS Keychain: `security add-generic-password -U -s Frame -a giphy -w` (or see `.env.example`).
+- **Optional local chat server.** Hook-to-GIF suggestions use Ollama. To try an OpenAI-compatible local
+  server first (for example LM Studio or Atomic Chat), set `FRAME_ATOMIC_URL` and `FRAME_ATOMIC_MODEL`
+  (and `FRAME_ATOMIC_API_KEY` if it needs a token).
 - **Vocal isolation for lyrics.** Uses a separate environment:
   `python3.12 -m venv .venv-music && .venv-music/bin/pip install -r requirements-music.txt`.
 
@@ -113,7 +130,8 @@ is handy for debugging in a browser.
 
 Start with [`AGENTS.md`](AGENTS.md) (stack, commands, project rules) and
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) (modules, data files, API routes, pipelines).
-`CLAUDE.md` points Claude Code to the same files.
+`CLAUDE.md` points Claude Code to the same files. What changed in each public update:
+[`docs/CHANGELOG.md`](docs/CHANGELOG.md).
 
 Where the project is heading (a product for labels and IP holders), what's decided and what's next:
 [`docs/ROADMAP.md`](docs/ROADMAP.md).

@@ -52,6 +52,8 @@ Per-machine settings: `frame.json` (see `frame_config.py`).
 | `assembly/<draft>/draft.json` | drafts (sequence, look, hook, audio snapshot); previews; `export.json` |
 | `assembly/recipes.json`, `assembly/hooks.json` | batch recipes, saved hooks |
 | `assembly/schedule/calendar.json` | scheduler calendar |
+| `assembly/review.json` | review feed keep/skip decisions |
+| `giphy/` | `api-calls.json` / `auto-calls.json` (hourly caps), `inbox.json` (GIF auto-pull inbox and kept pairs) |
 | `photos/` | `photos.json`, `banks.json`, resized photo cache |
 | `app-state.json` | UI state such as `tour_completed` |
 | `.*.lock` | processing and metadata locks |
@@ -83,6 +85,12 @@ Per-machine settings: `frame.json` (see `frame_config.py`).
 | `schedule.py`, `schedule_worker.py`, `schedule_studio.py`, `schedule_captions.py` | optional TikTok Studio scheduler (Playwright) and caption suggestions |
 | `studio_capture.py` | read-only selector check for the Studio adapter |
 | `phone_handoff.py` | send a hook-free render to the user's own iMessage |
+| `single_shot.py` | image drafts (photo + hook → 1080×1920 JPG), GIFTok helpers, GIF import into clip banks |
+| `review_feed.py` | review feed listing and persistent keep/skip decisions |
+| `giphy.py` | Giphy search client with an on-disk hourly cap |
+| `hook_gifs.py` | hook → Giphy searches via the local model (keyword fallback when it's off) |
+| `gif_inbox.py` | background GIF auto-pull into a review inbox; kept picks teach `hook_gifs` |
+| `frame_secrets.py` | server-side API keys: Keychain, then env, then `.env.local` |
 | `processing_slot.py` | cross-process job priority locks |
 
 ## UI files (`ui/`)
@@ -96,6 +104,8 @@ Per-machine settings: `frame.json` (see `frame_config.py`).
 | `recipes.js` | Recipes on the Create page |
 | `photos.js`, `photo-blocks.js` | photo banks and photo timeline blocks |
 | `schedule.js` | Schedule page |
+| `single-shot.js` | image drafts, GIFToks, Add GIFs and the image editor on the Create page |
+| `review-feed.js`, `platform-chrome.js` | review feed and its TikTok / Reels / Shorts overlay layer |
 | `frame-controls.js` | styled replacements for native controls |
 | `tour.js`, `tour.css` | first-launch tour (`startTour`, flag via `api/tour`) |
 | `fonts/` | OFL fonts used in preview and export |
@@ -111,7 +121,8 @@ All routes are under `/<token>/`. GET: `api/status`, `api/library`, `api/detail/
 `api/schedule`, plus media streams under `api/assembly/source|media/…`.
 POST: `api/scan`, `api/start`, `api/stop`, `api/resume`, `api/choose-folder`, `api/tour`,
 `api/bank/*`, `api/collections*`, `api/audio/*`, `api/assembly/*`, `api/recipes/*`,
-`api/photos/*`, `api/schedule/*`, `api/cleanup`. See `Handler.do_GET` / `do_POST` in
+`api/photos/*`, `api/schedule/*`, `api/cleanup`. GIFs: `api/bank/gif`, `api/gifs/status|search|suggest`,
+`api/gifs/inbox[/keep|/dismiss]`, `api/gifs/autopull[/run]`. Review feed: `api/review/feed|decide|undo`. See `Handler.do_GET` / `do_POST` in
 `clipping_app.py` for the exact list and payloads.
 
 ## Clipping pipeline (`clipper.py`)

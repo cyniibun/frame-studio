@@ -15,6 +15,12 @@ class PhoneHandoffTest(unittest.TestCase):
         self.assertIn('start at 12.5s', bubbles[0])
         self.assertIn('hook (add with TikTok text) then caption', bubbles[0])
 
+    def test_image_post_overview(self):
+        bubbles = phone_handoff.notes({'title': 'x', 'kind': 'image', 'hook': 'h', 'caption': 'c'})
+        self.assertIn('Post as a Photo · add a sound in TikTok', bubbles[0])
+        self.assertEqual(bubbles[1:], ['h', 'c'])
+        self.assertNotIn('Photo', phone_handoff.notes({'title': 'x', 'hook': 'h'})[0])
+
     def test_notes_say_when_nothing_is_saved(self):
         self.assertEqual(phone_handoff.notes({'title': 'x', 'hook': ' ', 'caption': ''})[1:], [])
         self.assertIn('no hook or caption saved', phone_handoff.notes({'title': 'x'})[0])

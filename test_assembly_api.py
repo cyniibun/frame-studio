@@ -144,7 +144,7 @@ class RecipeAPI(unittest.TestCase):
                 self.assertEqual(listed['job']['phase'],'idle')
                 with patch.object(studio.recipe_runner,'start',return_value={'phase':'running','recipe_id':saved['id']}) as start:
                     self.assertEqual(request('api/recipes/run',{'id':saved['id']})['phase'],'running')
-                start.assert_called_once_with(saved['id'])
+                start.assert_called_once_with(saved['id'], None)
                 copy=request('api/recipes/duplicate',{'id':saved['id']})
                 self.assertEqual(copy['name'],'MONEY copy')
                 self.assertEqual(request('api/recipes/delete',{'id':copy['id']}),{'ok':True})

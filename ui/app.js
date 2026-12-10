@@ -76,11 +76,28 @@ async function refreshLibrary(){
  $('#library-count').textContent=library.length;
 }
 function libraryMatches(item){return (category==='All videos'||item.parent===category)&&(subcategory==='All'||item.child===subcategory)&&[item.name,item.category,item.parent,item.child,item.batch].join(' ').toLowerCase().includes(search.toLowerCase())}
-function nav(next){if(view==='audio'&&next!=='audio'&&typeof stopAudioView==='function')stopAudioView();view=next;detail=null;document.querySelectorAll('.nav-item').forEach(el=>el.classList.toggle('active',el.dataset.view===next));$('#breadcrumb').textContent=next==='library'?'Clip library':next==='bank'?'Clip banks':next==='audio'?'Audio library':next==='create'?'Create videos':next==='hooks'?'Hooks':next==='schedule'?'Schedule':'Clipping queue';render()}
-function render(){main.classList.remove('assembly-editing');if(detail)renderDetail();else if(view==='queue')renderQueue();else if(view==='bank')renderBank();else if(view==='schedule')openSchedule();else if(view==='create'||view==='hooks')renderAssembly();else if(view==='audio'){if(typeof renderAudio==='function')renderAudio();else main.innerHTML='<div class="empty"><h2>Audio library is ready for the next app restart</h2><p>Let the clipping queue finish before reopening Frame to load the new audio backend.</p></div>'}else renderLibrary();hydrate()}
+function nav(next){if(typeof reviewFeedOpen!=='undefined'&&reviewFeedOpen)closeReviewFeed();if(view==='audio'&&next!=='audio'&&typeof stopAudioView==='function')stopAudioView();document.querySelectorAll('main video, main audio').forEach(m=>m.pause());view=next;detail=null;document.querySelectorAll('.nav-item').forEach(el=>el.classList.toggle('active',el.dataset.view===next));$('#breadcrumb').textContent=next==='library'?'Clip library':next==='bank'?'Clip banks':next==='audio'?'Audio library':next==='create'?'Create videos':next==='hooks'?'Hooks':next==='schedule'?'Schedule':'Clipping queue';render()}
+function render(){main.classList.remove('assembly-editing');if(detail)renderDetail();else if(view==='queue')renderQueue();else if(view==='bank')renderBank();else if(view==='schedule')openSchedule();else if(view==='create'||view==='hooks')renderAssembly();else if(view==='review'&&typeof renderReviewFeed==='function'&&reviewFeedOpen)renderReviewFeed();else if(view==='audio'){if(typeof renderAudio==='function')renderAudio();else main.innerHTML='<div class="empty"><h2>Audio library is ready for the next app restart</h2><p>Let the clipping queue finish before reopening Frame to load the new audio backend.</p></div>'}else renderLibrary();hydrate()}
 function header(eyebrow,title,description,action=''){return `<section class="page-heading"><div><span class="eyebrow">${eyebrow}</span><h1>${title}</h1><p>${description}</p></div>${action}</section>`}
 let bankClips=[],bankCollections=[],bankLoaded=false,bankCollection='all',bankSource='all',bankParent='All',bankChild='All',bankSearch='',bankTag='',bankSelected=new Set(),bankLimit=48,bankTarget='';
 let bankTagJob={phase:'idle'},bankTagTimer,bankTagRequest=false;
+let bankSort=(()=>{try{return localStorage.getItem('frameBankSort')}catch{return null}})()||'newest';
+// Clips carry their export time (Unix seconds); newest/oldest sorts section the grid by day.
+const bankDay=c=>{if(!c.created)return'';const d=new Date(c.created*1000);return d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate()};
+function bankDayLabel(created){
+ if(!created)return'Date unknown';
+ const d=new Date(created*1000),today=new Date();today.setHours(0,0,0,0);
+ const days=Math.round((today-new Date(d.getFullYear(),d.getMonth(),d.getDate()))/864e5);
+ const date=d.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short',year:d.getFullYear()===today.getFullYear()?undefined:'numeric'});
+ return days===0?'Today · '+date:days===1?'Yesterday · '+date:date;
+}
+const bankCreated=c=>c.created?new Date(c.created*1000).toLocaleString(undefined,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'';
+function sortBankClips(clips){
+ if(bankSort==='source')return clips;
+ const sign=bankSort==='oldest'?1:-1;
+ // Stable: clips from one export keep their scene order within the day.
+ return clips.map((c,i)=>[c,i]).sort(([a,i],[b,j])=>(!a.created-!b.created)||(a.created&&b.created&&a.created!==b.created?sign*(a.created-b.created):0)||i-j).map(([c])=>c);
+}
 const bankTagging=()=>['queued','running'].includes(bankTagJob.phase);
 function renderBankTagJob(){
  const area=$('#bank-tagging-status'),button=$('#auto-tag-clips');
@@ -100,6 +117,13 @@ function receiveBankTagJob(job){
  renderBankTagJob();
  clearTimeout(bankTagTimer);
  if(bankTagging())bankTagTimer=setTimeout(pollBankTagJob,1200);
+}
+// A tag job can start outside this window (another window, a recipe, a script): look for one now and then.
+let bankTagChecked=0;
+function checkBankTagJob(){
+ if(bankTagging()||bankTagRequest||Date.now()-bankTagChecked<5000)return;
+ bankTagChecked=Date.now();
+ api('bank/tag-job').then(job=>{if(!bankTagRequest&&!bankTagging())receiveBankTagJob(job)}).catch(()=>{});
 }
 async function pollBankTagJob(){
  if(bankTagRequest){bankTagTimer=setTimeout(pollBankTagJob,1200);return}
@@ -165,11 +189,11 @@ function bankResults(){
  const query=bankSearch.toLowerCase().trim();
  const tagOnly=query.startsWith('tag:');
  const term=tagOnly?query.slice(4).trim():query;
- return bankScope().filter(c=>{
+ return sortBankClips(bankScope().filter(c=>{
   if((bankParent!=='All'&&c.parent!==bankParent)||(bankChild!=='All'&&c.child!==bankChild)||(bankTag&&!c.tags?.includes(bankTag)))return false;
   if(tagOnly)return !term||c.tags?.some(tag=>tag.toLowerCase().includes(term));
   return [c.title,c.source_name,c.parent,c.child,...(c.tags||[])].join(' ').toLowerCase().includes(term);
- });
+ }));
 }
 function missingCollectionClips(){const collection=bankCollections.find(c=>c.id===bankCollection),available=new Set(bankClips.map(c=>c.id));return collection?collection.clips.filter(id=>!available.has(id)).length:0}
 async function loadBank(quiet=false){
@@ -187,6 +211,7 @@ async function loadBank(quiet=false){
 function resetBankSelection(){bankSelected.clear();bankLimit=48}
 function renderBank(){
  if(!bankLoaded){loadBank();return}
+ checkBankTagJob();
  const banks=sourceBanks(),collection=bankCollections.find(c=>c.id===bankCollection);
  const source=banks.find(b=>b.id===bankSource);
  if(!source)bankSource='all';
@@ -213,6 +238,7 @@ function renderBank(){
   <div class="bank-actions"><button class="primary" id="youtube-import-submit">Download and clip</button><button class="secondary" type="button" id="youtube-import-cancel" hidden>Cancel</button></div>
  </form></details>
  <div class="bank-tagging-status" id="youtube-import-status" hidden></div>
+ ${typeof gifImportHTML==='function'?gifImportHTML(aesthetics):''}${typeof gifInboxShellHTML==='function'?gifInboxShellHTML():''}
  <div class="bank-scope">
   <label class="bank-field">Source bank<select id="source-bank"><option value="all">All source banks (${number(banks.length)})</option>${banks.map(b=>`<option value="${esc(b.id)}" ${b.id===bankSource?'selected':''}>${esc(clean(b.name))} (${number(b.count)})</option>`).join('')}</select></label>
   <label class="bank-field">Collection<select id="bank-collection"><option value="all">All saved clips</option>${bankCollections.map(c=>`<option value="${esc(c.id)}" ${c.id===bankCollection?'selected':''}>${esc(c.name)} (${number(c.clips.length)})</option>`).join('')}</select></label>
@@ -223,7 +249,7 @@ function renderBank(){
  <div class="bank-results-heading"><div><h2 id="bank-scope-title">${esc(title)}</h2><p id="bank-result-count" role="status"></p></div>
  ${collection?`<details class="bank-disclosure bank-manage"><summary class="secondary">Manage collection</summary><form id="rename-collection"><label class="bank-field" for="rename-name">Collection name<input id="rename-name" maxlength="80" value="${esc(collection.name)}" required></label><div class="bank-actions"><button class="secondary" type="submit">Save name</button><button type="button" class="text-button danger-text" id="delete-collection">Delete collection</button></div></form></details>`:''}</div>
  ${missing?`<p class="bank-unavailable">${number(missing)} saved ${missing===1?'clip is':'clips are'} unavailable. Connect the source drive and refresh.</p>`:''}
- <div class="filterbar bank-filters"><div class="tabs" aria-label="Clip folders">${parents.length>1||bankParent!=='All'||scoped.some(c=>c.child!=='General')?['All',...parents].map(p=>`<button class="tab ${bankParent===p?'active':''}" data-bank-parent="${esc(p)}" aria-pressed="${bankParent===p}">${esc(p==='All'?'All folders':p)}</button>`).join(''):''}</div><label class="search">${icon('search')}<input id="bank-search" aria-label="Search saved clips" placeholder="Search clips or sources…" value="${esc(bankSearch)}"></label></div>
+ <div class="filterbar bank-filters"><div class="tabs" aria-label="Clip folders">${parents.length>1||bankParent!=='All'||scoped.some(c=>c.child!=='General')?['All',...parents].map(p=>`<button class="tab ${bankParent===p?'active':''}" data-bank-parent="${esc(p)}" aria-pressed="${bankParent===p}">${esc(p==='All'?'All folders':p)}</button>`).join(''):''}</div><div class="bank-filter-tools"><label class="bank-sort">Sort<select id="bank-sort">${[['newest','Newest first'],['oldest','Oldest first'],['source','Source order']].map(([v,l])=>`<option value="${v}" ${bankSort===v?'selected':''}>${l}</option>`).join('')}</select></label><label class="search">${icon('search')}<input id="bank-search" aria-label="Search saved clips" placeholder="Search clips or sources…" value="${esc(bankSearch)}"></label></div></div>
  ${children.length?`<div class="subfilters" aria-label="${esc(bankParent)} subfolders"><span>${esc(bankParent)}</span><div class="tabs">${['All',...children].map(c=>`<button class="tab ${bankChild===c?'active':''}" data-bank-child="${esc(c)}" aria-pressed="${bankChild===c}">${esc(c==='All'?'All '+bankParent:c)}</button>`).join('')}</div></div>`:''}
  <div id="bank-selection"></div><div class="bank-browse-actions"><button class="text-button" id="bank-select-visible">${bankTag?'Select all matching':'Select visible'}</button><button class="text-button" id="bank-clear">Clear selection</button></div><div id="bank-grid" class="grid"></div><div class="bank-more"><button class="secondary" id="bank-more">Show more clips</button></div></section></div>`;
  $('#open-youtube-import').onclick=()=>{
@@ -237,6 +263,8 @@ function renderBank(){
  };
  youtubeAesthetic.onchange();
  renderYoutubeJob();
+ if(typeof bindGifImport==='function')bindGifImport();
+ if(typeof bindGifInbox==='function')bindGifInbox(aesthetics);
  $('#youtube-import-form').onsubmit=async event=>{
   event.preventDefault();
   const button=$('#youtube-import-submit');button.disabled=true;
@@ -265,6 +293,7 @@ function renderBank(){
  });
  document.querySelectorAll('[data-bank-parent]').forEach(el=>el.onclick=()=>{bankParent=el.dataset.bankParent;bankChild='All';resetBankSelection();renderBank()});
  document.querySelectorAll('[data-bank-child]').forEach(el=>el.onclick=()=>{bankChild=el.dataset.bankChild;resetBankSelection();renderBank()});
+ $('#bank-sort').onchange=e=>{bankSort=e.target.value;try{localStorage.setItem('frameBankSort',bankSort)}catch{}resetBankSelection();renderBankGrid()};
  $('#bank-search').oninput=e=>{bankSearch=e.target.value;resetBankSelection();renderBankGrid()};
  $('#bank-select-visible').onclick=()=>{const matches=bankResults();(bankTag?matches:matches.slice(0,bankLimit)).forEach(c=>bankSelected.add(c.id));renderBankGrid()};$('#bank-clear').onclick=()=>{bankSelected.clear();renderBankGrid()};
  $('#bank-more').onclick=()=>{bankLimit+=48;renderBankGrid()};renderBankGrid();
@@ -276,7 +305,10 @@ function renderBankGrid(){
  const emptyMessage=filtered?'Clear filters to see more clips.':bankCollection!=='all'?'Select clips from All saved clips and add them to this collection.':'Export clips from a source video to start its bank.';
  $('#bank-result-count').textContent=`${number(results.length)} ${results.length===1?'clip':'clips'}${results.length>shown.length?' · showing '+number(shown.length):''}`;
  $('#bank-select-visible').disabled=!shown.length;
- $('#bank-grid').innerHTML=shown.length?shown.map(c=>`<article class="bank-card"><button class="media-card" data-bank-preview="${esc(c.id)}"><div class="cover">${c.cover?`<img src="${esc(c.cover)}" alt="" loading="lazy">`:`<span class="bank-cover-placeholder">${icon('film')}</span>`}<span class="cover-time">${c.duration.toFixed(1)}s</span><span class="cover-play">${icon('play')}</span></div><div class="bank-card-caption"><h3 class="card-title">${esc(c.title)}</h3><p class="bank-source">${esc(clean(c.source_name))} <span>· ${time(c.start)}</span></p><p class="bank-folder">${esc(c.parent)} / ${esc(c.child)}</p>${c.tags?.length?`<span class="bank-tags">${c.tags.map(tag=>`<span>${esc(tag)}</span>`).join('')}</span>`:''}</div></button><label class="bank-check"><input type="checkbox" data-bank-select="${esc(c.id)}" ${bankSelected.has(c.id)?'checked':''}><span class="sr-only">Select ${esc(c.title)}</span></label></article>`).join(''):`<div class="empty bank-empty"><h3>${emptyTitle}</h3><p>${emptyMessage}</p>${filtered||bankCollection!=='all'?`<button class="secondary" id="bank-reset-results">${filtered?'Clear filters':'Browse all saved clips'}</button>`:''}</div>`;
+ const dayCounts=new Map();if(bankSort!=='source')results.forEach(c=>{const k=bankDay(c);dayCounts.set(k,(dayCounts.get(k)||0)+1)});
+ let lastDay=null;
+ const dayHeading=c=>{if(bankSort==='source')return'';const k=bankDay(c);if(k===lastDay)return'';lastDay=k;const n=dayCounts.get(k);return`<h3 class="bank-day">${esc(bankDayLabel(c.created))}<span>${number(n)} ${n===1?'clip':'clips'}</span></h3>`};
+ $('#bank-grid').innerHTML=shown.length?shown.map(c=>dayHeading(c)+`<article class="bank-card"><button class="media-card" data-bank-preview="${esc(c.id)}"><div class="cover">${c.cover?`<img src="${esc(c.cover)}" alt="" loading="lazy">`:`<span class="bank-cover-placeholder">${icon('film')}</span>`}<span class="cover-time">${c.duration.toFixed(1)}s</span><span class="cover-play">${icon('play')}</span></div><div class="bank-card-caption"><h3 class="card-title">${esc(c.title)}</h3><p class="bank-source">${esc(clean(c.source_name))} <span>· ${time(c.start)}</span></p><p class="bank-folder">${esc(c.parent)} / ${esc(c.child)}</p>${c.created?`<p class="bank-created"><time datetime="${new Date(c.created*1000).toISOString()}">${esc(bankCreated(c))}</time></p>`:''}${c.tags?.length?`<span class="bank-tags">${c.tags.map(tag=>`<span>${esc(tag)}</span>`).join('')}</span>`:''}</div></button><label class="bank-check"><input type="checkbox" data-bank-select="${esc(c.id)}" ${bankSelected.has(c.id)?'checked':''}><span class="sr-only">Select ${esc(c.title)}</span></label></article>`).join(''):`<div class="empty bank-empty"><h3>${emptyTitle}</h3><p>${emptyMessage}</p>${filtered||bankCollection!=='all'?`<button class="secondary" id="bank-reset-results">${filtered?'Clear filters':'Browse all saved clips'}</button>`:''}</div>`;
  if($('#bank-reset-results'))$('#bank-reset-results').onclick=()=>{
   if(!filtered)bankCollection='all';
   bankParent='All';bankChild='All';bankSearch='';bankTag='';resetBankSelection();renderBank();
@@ -402,7 +434,7 @@ function renderDetail(){const d=detail;
 }
 function renderDetailContent(){const d=detail;
  if(detailTab==='boards'){$('#detail-content').innerHTML=d.boards.length?d.boards.map((url,i)=>`<figure class="contact-sheet"><figcaption><span>SHOTLIST ${String(i+1).padStart(2,'0')}</span><span>Shot numbers + source timestamps</span></figcaption><img src="${url}" alt="Shotlist contact sheet ${i+1}" loading="lazy"></figure>`).join(''):'<div class="empty"><h2>No shotlists saved yet</h2><p>They appear here after the source has been analyzed.</p></div>';return}
- $('#detail-content').innerHTML=`<div class="scene-grid">${d.scenes.map((s,i)=>({s,i})).filter(({s})=>!s.excluded).map(({s,i})=>`<button class="media-card ${s.excluded?'excluded':''}" data-scene="${i}"><div class="cover">${d.boards.length?`<img src="${d.cover?.replace(/\/\d+$/,'/'+i)}" alt="${esc(s.title)}" loading="lazy">`:''}<span class="cover-time">${(s.end-(s.export_start??s.start)).toFixed(1)}s</span><span class="cover-play">${icon('play')}</span></div><div class="card-category"><span class="scene-number">${String(i+1).padStart(3,'0')}</span><span>·</span><span>${time(s.export_start??s.start)} — ${time(s.end)}</span>${s.excluded?'<span style="margin-left:auto;color:var(--orange)">EXCLUDED</span>':''}</div><h3 class="card-title">${esc(s.title)}</h3><p class="scene-reason">${esc(s.reason)}</p></button>`).join('') || '<div class="empty"><h2>No included scenes</h2><p>This source contains only excluded material.</p></div>'}</div>`;
+ $('#detail-content').innerHTML=`<div class="scene-grid">${d.scenes.map((s,i)=>({s,i})).filter(({s})=>!s.excluded).map(({s,i})=>`<button class="media-card ${s.excluded?'excluded':''}" data-scene="${i}"><div class="cover">${d.cover?`<img src="${d.cover.replace(/\/\d+$/,'/'+i)}" alt="${esc(s.title)}" loading="lazy">`:''}<span class="cover-time">${(s.end-(s.export_start??s.start)).toFixed(1)}s</span><span class="cover-play">${icon('play')}</span></div><div class="card-category"><span class="scene-number">${String(i+1).padStart(3,'0')}</span><span>·</span><span>${time(s.export_start??s.start)} — ${time(s.end)}</span>${s.excluded?'<span style="margin-left:auto;color:var(--orange)">EXCLUDED</span>':''}</div><h3 class="card-title">${esc(s.title)}</h3><p class="scene-reason">${esc(s.reason)}</p></button>`).join('') || '<div class="empty"><h2>No included scenes</h2><p>This source contains only excluded material.</p></div>'}</div>`;
  document.querySelectorAll('[data-scene]').forEach(el=>el.onclick=()=>preview(Number(el.dataset.scene)));
 }
 function preview(index){$('#preview-actions').hidden=true;const s=detail.scenes[index],start=s.export_start??s.start,clip=s.clip,media=clip||detail.preview;$('#preview-title').textContent=s.title;
@@ -515,8 +547,11 @@ function restoreRunningQueue(snapshot){
  selected=new Set(videos.map(v=>v.path));overrides=Object.fromEntries(records.map(r=>[r.source,r.profile]));const profiles=[...new Set(records.map(r=>r.profile))];profile=profiles.length===1&&modes.some(m=>m.id===profiles[0])?profiles[0]:'auto';view='queue';activityLog.open=true;activityLog.follow=true;
 }
 let statusLastPoll=0;
-async function poll(){if(document.hidden||(!status.running&&view!=='queue'&&Date.now()-statusLastPoll<15000))return;statusLastPoll=Date.now();try{const previous=status.phase;status=await api('status');$('#queue-dot').className=status.running?'busy-dot':'';window.webkit?.messageHandlers?.desktop?.postMessage({action:'running',value:status.running});if(view==='queue'&&!detail){renderActivity();if(previous!==status.phase){renderQueue()}}if(previous==='running'&&!status.running){await refreshLibrary();bankLoaded=false;if(view==='library'&&!detail)renderLibrary();if(view==='bank'&&!detail)renderBank();toast(status.phase==='complete'?'Batch complete. New scene previews are in your library.':status.phase==='stopped'?'Queue stopped. Progress saved.':'Queue needs attention. Check processing details.')}}catch(e){console.warn(e.message)}}
+async function poll(){if(!document.hidden&&view==='bank')checkBankTagJob();if(document.hidden||(!status.running&&view!=='queue'&&Date.now()-statusLastPoll<15000))return;statusLastPoll=Date.now();try{const previous=status.phase;status=await api('status');$('#queue-dot').className=status.running?'busy-dot':'';window.webkit?.messageHandlers?.desktop?.postMessage({action:'running',value:status.running});if(view==='queue'&&!detail){renderActivity();if(previous!==status.phase){renderQueue()}}if(previous==='running'&&!status.running){await refreshLibrary();bankLoaded=false;if(view==='library'&&!detail)renderLibrary();if(view==='bank'&&!detail)renderBank();toast(status.phase==='complete'?'Batch complete. New scene previews are in your library.':status.phase==='stopped'?'Queue stopped. Progress saved.':'Queue needs attention. Check processing details.')}}catch(e){console.warn(e.message)}}
 $('.brand').onclick=e=>{e.preventDefault();nav('library')};document.querySelectorAll('[data-view]').forEach(el=>el.onclick=()=>nav(el.dataset.view));$('#new-batch').onclick=()=>nav('queue');$('#tour-replay').onclick=()=>startTour(frameConfig);
-function closePreview(){const v=$('#scene-video');if(v)v.pause();$('#preview-dialog').close();$('#preview-media').innerHTML=''}
-$('#close-preview').onclick=closePreview;$('#preview-dialog').addEventListener('cancel',()=>{const v=$('#scene-video');if(v)v.pause()});$('#preview-dialog').onclick=e=>{if(e.target===$('#preview-dialog'))closePreview()};
+// Every way out of the preview (button, backdrop, Escape) ends in the dialog's close event, which unloads the player.
+// Pausing alone is not enough: a pending loadedmetadata handler would start it again behind the closed dialog.
+function stopPreviewMedia(){const v=$('#scene-video');if(v){v.onloadedmetadata=null;v.ontimeupdate=null;v.pause();v.removeAttribute('src');v.load()}$('#preview-media').innerHTML=''}
+function closePreview(){$('#preview-dialog').close()}
+$('#close-preview').onclick=closePreview;$('#preview-dialog').addEventListener('close',stopPreviewMedia);$('#preview-dialog').onclick=e=>{if(e.target===$('#preview-dialog'))closePreview()};
 (async()=>{hydrate();main.innerHTML='<div class="loading">Opening your local library…</div>';try{frameConfig={...frameConfig,...await api('config').catch(()=>({}))};if(!root)root=frameConfig.library;modes=await api('modes');bankAesthetics=await api('bank-aesthetics').catch(()=>({}));status=await api('status');restoreRunningQueue(status);await refreshLibrary();nav(view);if(!frameConfig.tour_completed)startTour(frameConfig);await poll()}catch(e){main.innerHTML='<div class="empty"><h2>Could not open the library</h2><p>'+esc(e.message)+'</p></div>'}setInterval(poll,1800)})();

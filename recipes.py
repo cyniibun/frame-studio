@@ -254,37 +254,41 @@ class RecipeRunner:
         with self.lock:
             self._job.update(changes)
 
-    def _begin(self, key):
+    def _begin(self, key, count=None):
         recipe = self.store.get(key)
+        if count is None:
+            count = recipe['count']
+        elif type(count) is not int or not 1 <= count <= COUNT_LIMIT:
+            raise ValueError(f'Choose a count from 1 to {COUNT_LIMIT}.')
         with self.lock:
             if self._job.get('phase') == 'running':
                 raise ValueError('A recipe is already running.')
             self._cancel.clear()
             self._job = {'recipe_id': key, 'recipe_name': recipe['name'], 'aesthetic': recipe['aesthetic'], 'phase': 'running',
-                         'stage': 'Starting', 'made': 0, 'total': recipe['count'], 'started': time.time(), 'message': '',
+                         'stage': 'Starting', 'made': 0, 'total': count, 'started': time.time(), 'message': '',
                          'draft_ids': [], 'skipped_songs': [], 'missing_banks': []}
             return copy.deepcopy(self._job)
 
-    def start(self, key):
-        job = self._begin(key)
-        self.thread = threading.Thread(target=self._run, args=(key,), daemon=True)
+    def start(self, key, count=None):
+        job = self._begin(key, count)
+        self.thread = threading.Thread(target=self._run, args=(key, job['total']), daemon=True)
         self.thread.start()
         return job
 
-    def run_now(self, key):
-        self._begin(key)
-        self._run(key)
+    def run_now(self, key, count=None):
+        job = self._begin(key, count)
+        self._run(key, job['total'])
         return self.job()
 
     def cancel(self):
         self._cancel.set()
         return self.job()
 
-    def _songs(self, recipe):
+    def _songs(self, recipe, count):
         """The song for each draft slot, starting at the rotation cursor and skipping songs that can't be used."""
         songs, cache, skipped, slots = recipe['songs'], {}, [], []
         index = recipe['song_cursor']
-        for _ in range(recipe['count']):
+        for _ in range(count):
             for _attempt in range(len(songs)):
                 key = songs[index % len(songs)]
                 if key not in cache:
@@ -309,7 +313,7 @@ class RecipeRunner:
                 raise ValueError("None of this recipe's songs are available. Reconnect the drive or add songs to the recipe.")
         return slots, skipped
 
-    def _run(self, key):
+    def _run(self, key, count):
         try:
             recipe = self.store.get(key)
             self._update(stage='Finding clips, photos and songs')
@@ -322,8 +326,8 @@ class RecipeRunner:
             pooled = set(ids)
             context = ' '.join(f"{row.get('source_name', '')} {row.get('title', '')}" for row in rows if row['id'] in pooled).replace('_', ' ')
             research = self.studio.assembly_store.hooks() if recipe['research_fallback'] else []
-            hooks = pick_hooks(recipe, recipe['count'], research, context)
-            slots, skipped = self._songs(recipe)
+            hooks = pick_hooks(recipe, count, research, context)
+            slots, skipped = self._songs(recipe, count)
             self._update(skipped_songs=skipped, stage=f'Checking {len(ids)} source clips')
             stretchtok = recipe.get('mode') == 'stretchtok'
             # StretchTok drafts are one clip and one song: photo banks don't apply.
@@ -332,22 +336,22 @@ class RecipeRunner:
                 if self._cancel.is_set():
                     self._update(phase='cancelled', stage='Cancelled', message=f"Cancelled after {number - 1} drafts.")
                     return
-                self._update(stage=f'Building draft {number} of {recipe["count"]}')
+                self._update(stage=f'Building draft {number} of {count}')
                 title = format_title(recipe['title_pattern'], recipe['next_n'], snapshot['song_title'], recipe['aesthetic'])
                 if stretchtok:
                     draft = assembly.build_stretchtok(
                         self.studio, pool, snapshot, hook=hook, title=title, aesthetic=recipe['aesthetic'],
-                        short_clip=recipe.get('short_clip', 'trim'), look=recipe['look'])
+                        short_clip=recipe.get('short_clip', 'trim'), look=recipe['look'], recipe_id=key)
                 else:
                     draft = assembly.build_variant(
                         self.studio, pool, snapshot, hook=hook, title=title,
                         aesthetic=recipe['aesthetic'], use_beats=recipe['timing']['use_beats'], interval=recipe['timing']['interval'],
-                        reuse=recipe['reuse'], look=recipe['look'])
+                        reuse=recipe['reuse'], look=recipe['look'], recipe_id=key)
                 recipe = self.store.advance(key, hook, song_index)
                 with self.lock:
                     self._job['made'] += 1
                     self._job['draft_ids'].append(draft['id'])
-            if self._cancel.is_set() and self.job()['made'] < recipe['count']:
+            if self._cancel.is_set() and self.job()['made'] < count:
                 self._update(phase='cancelled', stage='Cancelled')
                 return
             made = self.job()['made']

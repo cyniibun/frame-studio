@@ -12,6 +12,18 @@ assert(source.includes('assemblyVersion!==version'));
 assert(!source.includes('Build preview'));
 console.log('Assembly editor coverage, reflow and save protections passed');
 {
+ // Drafts sort by creation (edit time on request) and sit under one heading per day.
+ sandbox.esc=v=>String(v);sandbox.bankDayLabel=t=>t?'day '+new Date(t*1000).toDateString():'Date unknown';
+ const day=86400,base=Date.UTC(2026,11,4,12)/1000;
+ vm.runInContext(`drafts=[{id:'a',created:${base-day},updated:${base+60}},{id:'b',created:${base}},{id:'c'},{id:'d',created:${base},updated:${base-2*day}}]`,sandbox);
+ const ids=sort=>vm.runInContext(`assemblyDraftSort='${sort}';sortAssemblyDrafts(drafts).map(d=>d.id).join('')`,sandbox);
+ assert.equal(ids('newest'),'bdac');assert.equal(ids('oldest'),'abdc');assert.equal(ids('edited'),'adbc');
+ const html=vm.runInContext(`assemblyDraftSort='newest';assemblyDraftSections(sortAssemblyDrafts(drafts),d=>'<i>'+d.id+'</i>')`,sandbox);
+ assert.equal((html.match(/data-day-section=/g)||[]).length,3,'two dated days plus undated');
+ assert(html.includes('2 drafts')&&html.includes('data-select-day="0"'));
+ console.log('Draft day sections and sorting passed');
+}
+{
  // Mirror: saved with undo history, flips only the picture layers in the live preview.
  assert(vm.runInContext(`'mirror' in assemblyFields({mirror:true,title:'x'})`,sandbox),'undo snapshots must include mirror');
  const css=fs.readFileSync('ui/assembly.css','utf8');
@@ -33,6 +45,36 @@ console.log('Assembly editor coverage, reflow and save protections passed');
  vm.runInContext('delete assemblyDraft.mirror;assemblyPlaybackUpdate()',page);
  assert.equal(stage.dataset.mirrored,'false','existing drafts without the setting stay unflipped');
  console.log('Assembly mirror preview passed');
+}
+{
+ // Solarize: saved with undo, previewed on the picture layers only, with the export's curve.
+ assert(vm.runInContext(`'solarize' in assemblyFields({solarize:'solar',title:'x'})`,sandbox),'undo snapshots must include solarize');
+ const css=fs.readFileSync('ui/assembly.css','utf8');
+ for(const mode of ['solar','solar_bw','negative','negative_bw']){
+  const rule=css.match(new RegExp(`\\.assembly-canvas\\[data-solarize=${mode}\\][^{]*\\{filter:[^}]*\\}`));
+  assert(rule,`${mode} has a preview filter`);
+  assert(rule[0].includes('#assembly-video')&&rule[0].includes('#assembly-frame-surface'),`${mode} filters the footage layers`);
+  assert(!/live|text|hook|lyric/.test(rule[0].split('{')[0]),'hook and lyric layers are never solarized');
+  assert.equal(/grayscale\(1\)/.test(rule[0]),mode.endsWith('_bw'),`${mode} colour handling`);
+ }
+ const html=fs.readFileSync('ui/index.html','utf8');
+ const table=html.match(/<filter id="frame-solar"[\s\S]*?tableValues="([^"]+)"/);
+ assert(table&&/color-interpolation-filters="sRGB"/.test(html),'solar preview table works in sRGB');
+ const values=table[1].trim().split(/\s+/).map(Number),solar=x=>{const t=Math.min(1,Math.max(0,(x-.35)/.3));return x+(1-2*x)*t*t*(3-2*t)};
+ assert(values.length>=33);
+ values.forEach((v,i)=>assert(Math.abs(v-solar(i/(values.length-1)))<.002,'table follows the export curve'));
+ const page={console,setTimeout:()=>0,clearTimeout,setInterval:()=>0,document:{querySelector:()=>null,querySelectorAll:()=>[]},Date,structuredClone};
+ vm.createContext(page);vm.runInContext(source,page);
+ const stage={dataset:{}},el=()=>({style:{},dataset:{},closest:sel=>sel==='.assembly-canvas'?stage:null,pause(){},play:()=>Promise.resolve(),paused:true,readyState:0,getAttribute:()=>null});
+ const nodes={'#assembly-video':el(),'#assembly-live-audio':el(),'#assembly-live-hook':el(),'#assembly-live-lyrics':el(),'#assembly-preview-state':el()};
+ page.$=sel=>nodes[sel]||null;
+ vm.runInContext(`assemblyLiveTime=()=>0;assemblyPaintText=()=>{};assemblyPaintFrameSurface=()=>{};
+  assemblyDraft={id:'s',frames:30,solarize:'negative_bw',sequence:[{clip_id:'a',in:0,frames:30,at:0}],hook:'',hook_end:1,hook_size:60,hook_position:'middle',lyrics:false,lyric_size:46,lyric_position:'lower',reframe:'original',fit:'fit',transition:'cut',audio:{section:{start:0},words:[]}};
+  assemblyPlaybackUpdate()`,page);
+ assert.equal(stage.dataset.solarize,'negative_bw');
+ vm.runInContext('delete assemblyDraft.solarize;assemblyPlaybackUpdate()',page);
+ assert.equal(stage.dataset.solarize,'off','existing drafts stay unsolarized');
+ console.log('Assembly solarize preview passed');
 }
 (async()=>{
  const sandbox2={console,setTimeout:()=>0,clearTimeout,setInterval:()=>0,document:{querySelector:()=>null,querySelectorAll:()=>[]},Date,structuredClone};
